@@ -375,3 +375,24 @@ body[data-mode="memory"] #l10-status { left: 16px; max-width: calc(100% - 32px);
 #l10-board .toggle:disabled { opacity: .5; cursor: default; }
 #l10-memory .seg button { white-space: nowrap; }
 #l10-score .rp3 svg.thumb { max-width: 240px; }
+/* v3.1c: right column without the outer frame; true circles; one row per density centre */
+#l10 #l10-board { background: none; border: 0; box-shadow: none; backdrop-filter: none; -webkit-backdrop-filter: none; padding: 0; border-radius: 0; }
+#l10 .rnd { flex: none; width: 30px; height: 30px; min-width: 30px; min-height: 30px; aspect-ratio: 1; padding: 0; border-radius: 50%; display: inline-grid; place-items: center; line-height: 0; }
+#l10 .step.sm .rnd { width: 26px; height: 26px; min-width: 26px; min-height: 26px; } #l10 .step.lg .rnd { width: 34px; height: 34px; min-width: 34px; min-height: 34px; }
+#l10 .rnd svg { display: block; }
+#l10-plan .c-list { display: flex; flex-direction: column; gap: 6px; }
+#l10-plan .c-row { display: grid; grid-template-columns: 22px 1fr 24px; grid-template-rows: auto auto; align-items: center; gap: 4px 8px; background: #fff; border: 1px solid var(--line); border-radius: 14px; padding: 8px 10px; cursor: pointer; }
+#l10-plan .c-row.on { border-color: #D93A26; box-shadow: 0 0 0 1px #D93A26 inset; }
+#l10-plan .c-row .num { width: 22px; height: 22px; border-radius: 50%; background: #D93A26; color: #fff; font: 700 12px Inter, sans-serif; display: grid; place-items: center; }
+#l10-plan .c-row .step { justify-content: center; }
+#l10-plan .c-row .meter { grid-column: 1 / -1; }
+#l10-plan .c-row .del { width: 24px; height: 24px; border: 0; background: transparent; color: var(--muted); border-radius: 50%; display: grid; place-items: center; padding: 0; }
+#l10-plan .c-row .del:hover:not(:disabled) { background: rgba(20,20,20,.07); color: var(--ink); }
+#l10-plan .add { display: flex; align-items: center; justify-content: center; gap: 6px; min-height: 34px; border: 1px dashed var(--line); border-radius: 14px; background: transparent; font-size: 12px; color: var(--ink); }
+#l10-plan .add:hover:not(:disabled) { border-color: var(--ink); }
+#l10-plan .hint { font-size: 11px; color: var(--muted); }
+#l10-plan .p-sum { flex-wrap: wrap; row-gap: 2px; } #l10-plan .p-sum.diff { font-size: 11.5px; margin-top: -4px; }
+#l10-plan .plan-svg .hdl.hot { fill-opacity: .14; stroke-width: 1; }
+#l10-plan .plan-svg g.ctr { cursor: grab; }
+#l10-plan { max-height: calc(100% - 100px); }
+#l10-plan .p-sum.diff b { font-size: 12px; } #l10-plan .p-sum.diff { white-space: nowrap; justify-content: center; }

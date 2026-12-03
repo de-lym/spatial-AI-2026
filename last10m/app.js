@@ -48,7 +48,7 @@ function buildCity(p = plan) {
   city.buildPlanCity(lots);
   const data = city.exportCity();
   const infra = generateInfra(lots, { obstacles: data.obstacles, low: data.low, drones: p.drones });
-  planCache.clear(); stage.resetCache(); stage.syncInfra(infra.points, infra.hubs);
+  planCache.clear(); stage.resetCache(); stage.syncInfra([], []);   // drop points stay hidden until the city runs
   built = { sig, lots, data, infra };
   return built;
 }
@@ -124,8 +124,9 @@ function infraSVG(infra, { click = false } = {}) {
   let out = '';
   for (const p of infra.points) {
     const c = click ? ` class="clk" data-pt="${p.id}"` : '';
-    if (p.type === 'private') out += `<circle cx="${p.x}" cy="${p.z}" r=".9" fill="#fff" stroke="${INK}" stroke-width=".45"${c}><title>Yard spot · ${p.households} household${p.households > 1 ? 's' : ''}</title></circle>`;
-    else if (p.type === 'rooftop') out += `<g${c}><rect x="${p.x - 1.5}" y="${p.z - 1.5}" width="3" height="3" rx=".4" fill="#fff" stroke="${INK}" stroke-width=".5"/><circle cx="${p.x}" cy="${p.z}" r=".7" fill="${INK}"/><title>Rooftop · ${p.floors} floors · ${p.households} households</title></g>`;
+    const X = (r) => `<path d="M${p.x - r} ${p.z - r}L${p.x + r} ${p.z + r}M${p.x + r} ${p.z - r}L${p.x - r} ${p.z + r}" stroke="${INK}" stroke-width=".6" stroke-linecap="round"/>`;
+    if (p.type === 'private') out += `<g${c}><circle cx="${p.x}" cy="${p.z}" r="1.5" fill="#fff" fill-opacity=".85"/>${X(0.95)}<title>Yard spot · ${p.households} household${p.households > 1 ? 's' : ''}</title></g>`;
+    else if (p.type === 'rooftop') out += `<g${c}><rect x="${p.x - 1.7}" y="${p.z - 1.7}" width="3.4" height="3.4" rx=".4" fill="#fff" stroke="${INK}" stroke-width=".5"/>${X(0.95)}<title>Rooftop · ${p.floors} floors · ${p.households} households</title></g>`;
     else out += `<g${c}><rect x="${p.x - 1.7}" y="${p.z - 1.1}" width="3.4" height="2.2" rx=".4" fill="${INK}"/><path d="M${p.x - 0.6} ${p.z - 1.1}v2.2M${p.x + 0.6} ${p.z - 1.1}v2.2" stroke="#fff" stroke-width=".3"/><title>Locker ${p.id} · ${p.households} households</title></g>`;
   }
   for (const h of infra.hubs) out += `<g pointer-events="none"><circle cx="${h.x}" cy="${h.z + (h.roof ? 0 : -9.5)}" r="2.3" fill="${h.roof ? INK : '#fff'}" stroke="${INK}" stroke-width=".5"/><text x="${h.x}" y="${h.z + (h.roof ? 0.9 : -8.6)}" text-anchor="middle" font-size="2.6" font-weight="700" fill="${h.roof ? '#fff' : INK}">${h.drones}</text></g>`;
@@ -147,30 +148,39 @@ function clustersSVG(S, { click = false, r = 2.2 } = {}) {
 // ---------------- left: the city plan (always beside the map) ----------------
 const SPOTS = [{ x: -36, z: -36 }, { x: 36, z: 36 }, { x: -36, z: 36 }, { x: 36, z: -36 }, { x: 0, z: -40 }, { x: 40, z: 0 }];
 const lvlIx = (peak) => { let b = 0; LEVELS.forEach((v, i) => { if (Math.abs(v - peak) < Math.abs(LEVELS[b] - peak)) b = i; }); return b; };
+const ICON = { minus: '<svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M2 6h8" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>', plus: '<svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M2 6h8M6 2v8" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>', x: '<svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true"><path d="M2 2l6 6M8 2 2 8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>' };
+/** the drop points the plan card shows: only once the city has run (they come from the built city, not from the plan) */
+const shownRun = () => (run ?? null);
 function renderPlan() {
-  const p = run && !run.done ? run.plan : plan, lots = buildLots(p, 3), c = p.centres[selC], preset = presetOf(p), locked = run && !run.done;
+  const p = run && !run.done ? run.plan : plan, lots = buildLots(p, 3), preset = presetOf(p), locked = run && !run.done, R = shownRun();
   let hh = 0, towers = 0; for (const l of lots) { hh += l.households ?? 0; if (l.kind === 'tower') towers++; }
   const centres = p.centres.map((q, k) => `<circle cx="${q.x}" cy="${q.z}" r="${q.r}" fill="#D93A26" fill-opacity="${k === selC ? 0.1 : 0.04}" stroke="#D93A26" stroke-width="${k === selC ? 0.8 : 0.55}" stroke-dasharray="2.4 2" class="hdl" data-ring="${k}"/>
-    <circle cx="${q.x}" cy="${q.z}" r="${k === selC ? 3.6 : 2.9}" fill="#D93A26" stroke="#fff" stroke-width="1" class="ctr" data-c="${k}"><title>Centre ${k + 1} · up to ${floorsOfPeak(q.peak)} floors</title></circle>`).join('');
+    <g class="ctr" data-c="${k}"><circle cx="${q.x}" cy="${q.z}" r="${k === selC ? 4.2 : 3.6}" fill="#D93A26" stroke="#fff" stroke-width="1" data-c="${k}"/><text x="${q.x}" y="${q.z + 1.5}" text-anchor="middle" font-size="4.2" font-weight="700" fill="#fff" pointer-events="none">${k + 1}</text><title>Centre ${k + 1} · up to ${floorsOfPeak(q.peak)} floors</title></g>`).join('');
+  const t = R?.built.infra.stats.byType, diff = R?.diff;
   $('l10-plan').innerHTML = `
     <div class="p-head"><h2>City plan</h2><span class="small">${locked ? 'running · locked' : 'you are the planner'}</span></div>
     <span class="seg presets" role="group" aria-label="Preset layouts">${Object.entries(PRESETS).map(([k, v]) => `<button type="button" data-preset="${k}" aria-pressed="${k === preset}" ${locked ? 'disabled' : ''}>${v.label}</button>`).join('')}<button type="button" aria-pressed="${!preset}" disabled>Custom</button></span>
-    <svg id="l10-plansvg" class="plan-svg ${locked ? '' : 'edit'} mini" viewBox="-62 -62 124 124" role="img" aria-label="City plan: drag a red centre to move it, drag its ring to change its reach">${lotsSVG(lots)}${centres}</svg>
-    <div class="p-sum"><span><b>${hh}</b> homes</span><span><b>${towers}</b> towers</span></div>
-    <div class="p-row"><span class="lbl">Density centres</span><span class="step"><button type="button" class="rnd" data-pc="-1" aria-label="Remove the selected centre" ${p.centres.length <= 1 || locked ? 'disabled' : ''}>−</button><b>${p.centres.length}</b><button type="button" class="rnd on" data-pc="1" aria-label="Add a centre" ${p.centres.length >= 4 || locked ? 'disabled' : ''}>+</button></span></div>
-    <div class="p-box">
-      <div class="p-row"><span class="lbl red">${c ? `Centre ${selC + 1}` : '—'}</span><span class="step sm"><button type="button" class="rnd" data-pd="-1" aria-label="Lower" ${!c || locked || lvlIx(c.peak) === 0 ? 'disabled' : ''}>−</button><b class="far">${c ? `up to ${floorsOfPeak(c.peak)} fl.` : '—'}</b><button type="button" class="rnd" data-pd="1" aria-label="Higher" ${!c || locked || lvlIx(c.peak) === LEVELS.length - 1 ? 'disabled' : ''}>+</button></span></div>
-      <div class="meter" aria-hidden="true">${LEVELS.map((_, k) => `<i class="${c && k <= lvlIx(c.peak) ? 'on' : ''}"></i>`).join('')}</div>
-      <span class="small">Drag the red dot to move it, drag its ring to change how far it reaches.</span>
+    <svg id="l10-plansvg" class="plan-svg ${locked ? '' : 'edit'} mini" viewBox="-62 -62 124 124" role="img" aria-label="City plan: drag a red centre to move it, drag its ring to change its reach">${lotsSVG(lots)}${R ? infraSVG(R.built.infra) : ''}${centres}</svg>
+    <div class="p-sum"><span><b>${hh}</b> homes</span><span><b>${towers}</b> towers</span>${t ? `<span><b>${t.private}</b> yard · <b>${t.rooftop}</b> roof · <b>${t.locker}</b> locker</span>` : ''}</div>
+    ${diff ? `<div class="p-sum diff">drop points vs run ${diff.vs}: <b>+${diff.opened}</b> new · <b>−${diff.closed}</b> removed</div>` : R ? '' : '<div class="p-sum diff">drop points appear when the city runs</div>'}
+    <div class="c-list" role="list" aria-label="Density centres">${p.centres.map((q, k) => `<div class="c-row ${k === selC ? 'on' : ''}" role="listitem" data-row="${k}">
+        <span class="num">${k + 1}</span>
+        <span class="step sm"><button type="button" class="rnd" data-pd="-1" data-k="${k}" aria-label="Centre ${k + 1} lower" ${locked || lvlIx(q.peak) === 0 ? 'disabled' : ''}>${ICON.minus}</button><b class="far">up to ${floorsOfPeak(q.peak)} fl.</b><button type="button" class="rnd" data-pd="1" data-k="${k}" aria-label="Centre ${k + 1} higher" ${locked || lvlIx(q.peak) === LEVELS.length - 1 ? 'disabled' : ''}>${ICON.plus}</button></span>
+        <button type="button" class="del" data-del="${k}" aria-label="Remove centre ${k + 1}" ${locked || p.centres.length <= 1 ? 'disabled' : ''}>${ICON.x}</button>
+        <span class="meter" aria-hidden="true">${LEVELS.map((_, i) => `<i class="${i <= lvlIx(q.peak) ? 'on' : ''}"></i>`).join('')}</span>
+      </div>`).join('')}
+      ${p.centres.length < 4 ? `<button type="button" class="add" data-add="1" ${locked ? 'disabled' : ''}>${ICON.plus} Add a centre</button>` : ''}
     </div>
-    <div class="p-legend"><span><i style="background:${KIND_FILL.house}"></i>houses</span><span><i style="background:${KIND_FILL.mid}"></i>3–6 fl.</span><span><i style="background:${KIND_FILL.tower}"></i>towers</span><span><i style="background:${KIND_FILL.park}"></i>park</span></div>`;
+    <span class="small hint">Drag a red dot to move it, drag its ring to change how far it reaches.</span>
+    <div class="p-legend"><span><i style="background:${KIND_FILL.house}"></i>houses</span><span><i style="background:${KIND_FILL.mid}"></i>3–6 fl.</span><span><i style="background:${KIND_FILL.tower}"></i>towers</span><span><i style="background:${KIND_FILL.park}"></i>park</span>${R ? `<span><svg viewBox="-2 -2 4 4"><path d="M-1 -1L1 1M1 -1L-1 1" stroke="${INK}" stroke-width=".5"/></svg>yard</span><span><svg viewBox="-2 -2 4 4"><rect x="-1.6" y="-1.6" width="3.2" height="3.2" fill="#fff" stroke="${INK}" stroke-width=".4"/><path d="M-.9 -.9L.9 .9M.9 -.9L-.9 .9" stroke="${INK}" stroke-width=".45"/></svg>roof</span><span><svg viewBox="-2 -2 4 4"><rect x="-1.8" y="-1.1" width="3.6" height="2.2" fill="${INK}"/></svg>locker</span>` : ''}</div>`;
 }
 let drag = null;
 const svgPt = (svg, e) => { const r = svg.getBoundingClientRect(); return { x: -62 + (e.clientX - r.left) / r.width * 124, z: -62 + (e.clientY - r.top) / r.height * 124 }; };
 $('l10-plan').addEventListener('pointerdown', (e) => {
   const svg = e.target.closest('#l10-plansvg'); if (!svg || (run && !run.done)) return;
   const t = e.target;
-  if (t.dataset.c != null) { selC = +t.dataset.c; drag = { k: selC, mode: 'move' }; }
+  const ctr = t.closest('[data-c]');
+  if (ctr) { selC = +ctr.dataset.c; drag = { k: selC, mode: 'move' }; }
   else if (t.dataset.ring != null) { selC = +t.dataset.ring; drag = { k: selC, mode: 'size' }; }
   else return;
   e.preventDefault(); renderPlan();
@@ -186,22 +196,22 @@ window.addEventListener('pointerup', () => { if (drag) { const moved = drag.move
 $('l10-plan').addEventListener('click', (e) => {
   if (run && !run.done) return;
   const pr = e.target.closest('[data-preset]'); if (pr) { plan.centres = clonePlan(PRESETS[pr.dataset.preset].centres); selC = 0; planChanged(); return; }
-  const pc = e.target.closest('[data-pc]');
-  if (pc) {
-    if (+pc.dataset.pc > 0 && plan.centres.length < 4) { const sp = SPOTS.find((q) => plan.centres.every((c) => Math.hypot(c.x - q.x, c.z - q.z) > 34)) ?? SPOTS[plan.centres.length]; plan.centres.push({ ...sp, r: 26, peak: 2.5 }); selC = plan.centres.length - 1; }
-    else if (+pc.dataset.pc < 0 && plan.centres.length > 1) { plan.centres.splice(selC, 1); selC = Math.min(selC, plan.centres.length - 1); }
-    planChanged(); return;
-  }
-  const pd = e.target.closest('[data-pd]'); if (pd && plan.centres[selC]) { const c = plan.centres[selC]; c.peak = LEVELS[Math.max(0, Math.min(LEVELS.length - 1, lvlIx(c.peak) + +pd.dataset.pd))]; planChanged(); }
+  const add = e.target.closest('[data-add]');
+  if (add && plan.centres.length < 4) { const sp = SPOTS.find((q) => plan.centres.every((c) => Math.hypot(c.x - q.x, c.z - q.z) > 34)) ?? SPOTS[plan.centres.length]; plan.centres.push({ ...sp, r: 26, peak: 2.5 }); selC = plan.centres.length - 1; planChanged(); return; }
+  const del = e.target.closest('[data-del]'); if (del && !del.disabled && plan.centres.length > 1) { plan.centres.splice(+del.dataset.del, 1); selC = Math.min(selC, plan.centres.length - 1); planChanged(); return; }
+  const pd = e.target.closest('[data-pd]'); if (pd && !pd.disabled) { const k = +pd.dataset.k, c = plan.centres[k]; selC = k; c.peak = LEVELS[Math.max(0, Math.min(LEVELS.length - 1, lvlIx(c.peak) + +pd.dataset.pd))]; planChanged(); return; }
+  const row = e.target.closest('[data-row]'); if (row) { selC = +row.dataset.row; renderPlan(); }
 });
+// hovering a row lights its centre on the plan
+$('l10-plan').addEventListener('mouseover', (e) => { const row = e.target.closest('[data-row]'); const svg = $('l10-plansvg'); if (!svg) return; svg.querySelectorAll('[data-ring]').forEach((c) => c.classList.toggle('hot', row && c.dataset.ring === row.dataset.row)); });
 /** a plan or fleet edit: redraw now; the 3D city follows once the user stops editing */
 function planChanged() {
   store.set('l10.v31.plan', plan);
-  if (run?.done) { run = null; world = null; scoreOpen = false; renderScore(); }
+  if (run?.done) { run = null; world = null; reveal = null; stage.syncInfra([], []); scoreOpen = false; renderScore(); }
   renderPlan(); renderBoard(); renderStatus(); renderSide();
   clearTimeout(previewTimer); previewTimer = setTimeout(() => { if (!run && mode === 'map') showPreview(); }, 350);
 }
-function showPreview() { stage.clear(); world = null; buildCity(plan); }
+function showPreview() { stage.clear(); world = null; reveal = null; buildCity(plan); stage.syncInfra([], []); }
 
 // ---------------- right: run (big play / pause) + fleet ----------------
 function renderBoard() {
@@ -228,7 +238,7 @@ $('l10-board').addEventListener('click', (e) => {
   const a = e.target.closest('[data-act]')?.dataset.act; if (!a) return;
   if (a === 'play') { if (!run || run.done) startRun(); else { running = !running; renderBoard(); } }
   if (a === 'skip') { if (run?.done) { scoreOpen = true; renderScore(); } else { if (!run) startRun(); finishInstantly(); } }
-  if (a === 'stop') { run = null; running = false; world = null; stage.clear(); toast('Run stopped.'); renderPlan(); renderBoard(); renderSide(); renderStatus(); }
+  if (a === 'stop') { reveal = null; stage.syncInfra([], []); run = null; running = false; world = null; stage.clear(); toast('Run stopped.'); renderPlan(); renderBoard(); renderSide(); renderStatus(); }
   if (a === 'mem') { plan.memory = plan.memory === 'fresh' ? 'retained' : 'fresh'; planChanged(); }
   if (a === 'trails') { showTrails = !showTrails; renderBoard(); }
 });
@@ -237,7 +247,9 @@ $('l10-board').addEventListener('click', (e) => {
 function startRun() {
   if (plan.memory === 'fresh') for (const k of Object.keys(memory)) delete memory[k];
   const p = clonePlan(plan); stage.clear(); const b = buildCity(p);
-  run = { n: ++runCount, plan: p, label: planLabel(p), built: b, world: makeWorld(b, p), card: null, done: false };
+  const prev = runs.at(-1), d = prev ? infraDiff(prev.built.infra, b.infra) : null;
+  run = { n: ++runCount, plan: p, label: planLabel(p), built: b, world: makeWorld(b, p), card: null, done: false, diff: d ? { vs: prev.n, opened: d.opened, closed: d.closed } : null };
+  revealInfra(b.infra, prev?.built.infra ?? null);
   world = run.world; running = true; logSig = ''; scoreOpen = false; renderScore();
   if (mode !== 'map') setMode('map');
   toast(`Run ${run.n} · ${run.label}: ${b.infra.stats.households} homes, ${world.state.drones.length} drones`);
@@ -277,11 +289,38 @@ function drawMap() {
   if (fx.width !== W || fx.height !== H) { fx.width = W; fx.height = H; }
   fxg.clearRect(0, 0, W, H); if (!world) return;
   const P = (x, z, y) => { const p = stage.projectWith(city.camera, { x, z, y }, r.width, r.height); return { x: r.left + p.x, y: r.top + p.y }; };
+  drawDropPoints(P);
   const S = world.state, t = performance.now() / 1000;
   for (const e of S.events.slice(-150)) {
     const p = P(e.pos.x, e.pos.z, 0.5), live = !['resolved', 'cleared', 'closed', 'timeout'].includes(e.status) && S.t - e.opened < 40, col = TIER_COLOR[e.tier], rad = live ? 7 : 4.5;
     if (live) { const k = (t * 1.6) % 1; fxg.strokeStyle = col; fxg.globalAlpha = 1 - k; fxg.lineWidth = 2; fxg.beginPath(); fxg.arc(p.x, p.y, rad + 4 + k * 14, 0, 7); fxg.stroke(); fxg.globalAlpha = 1; }
     fxg.globalAlpha = live ? 1 : 0.65; fxg.fillStyle = col; fxg.strokeStyle = '#fff'; fxg.lineWidth = 1.5; fxg.beginPath(); fxg.arc(p.x, p.y, rad, 0, 7); fxg.fill(); fxg.stroke(); fxg.globalAlpha = 1;
+  }
+}
+
+// ---------------- drop points on the big map: they appear when the city runs; new ones (vs the last run) are outlined for a while ----------------
+let reveal = null;   // { t0, pts: [{ p, at, isNew }], gone: [p], vs }
+function revealInfra(infra, prevInfra) {
+  const before = new Set((prevInfra?.points ?? []).map((q) => q.id)), now = new Set(infra.points.map((q) => q.id));
+  const order = [...infra.points].sort((a, b) => Math.hypot(a.x, a.z) - Math.hypot(b.x, b.z));
+  reveal = { t0: performance.now() / 1000, pts: order.map((p, i) => ({ p, at: i / Math.max(1, order.length - 1) * 1.6, isNew: !!prevInfra && !before.has(p.id) })), gone: (prevInfra?.points ?? []).filter((q) => !now.has(q.id)) };
+  stage.syncInfra([], []); setTimeout(() => { if (run?.built.infra === infra) stage.syncInfra(infra.points, infra.hubs); }, 1700);
+}
+function drawDropPoints(P) {
+  if (!reveal || !run) return;
+  const now = performance.now() / 1000 - reveal.t0, HL = 8;   // seconds the new / removed outlines stay
+  const box = (q, s, dash, alpha, lw) => { fxg.save(); fxg.globalAlpha = alpha; fxg.setLineDash(dash); fxg.lineWidth = lw; fxg.strokeStyle = INK; fxg.strokeRect(q.x - s, q.y - s, s * 2, s * 2); fxg.restore(); };
+  for (const g of reveal.gone) if (now < HL) box(P(g.x, g.z, (g.y ?? 0) + 0.4), 10, [3, 3], 0.35 * (1 - now / HL), 1.5);
+  for (const { p, at, isNew } of reveal.pts) {
+    const k = Math.max(0, Math.min(1, (now - at) / 0.35)); if (k <= 0) continue;
+    const q = P(p.x, p.z, (p.y ?? 0) + 0.4), s = (p.type === 'locker' ? 6 : 5) * (0.6 + 0.4 * k);
+    fxg.globalAlpha = k; fxg.fillStyle = '#fff'; fxg.strokeStyle = INK; fxg.lineWidth = 1.5;
+    if (p.type === 'private') { fxg.beginPath(); fxg.arc(q.x, q.y, s + 2.5, 0, 7); fxg.fill(); fxg.stroke(); }
+    else { fxg.fillStyle = p.type === 'locker' ? INK : '#fff'; fxg.fillRect(q.x - s - 2.5, q.y - s - 2.5, (s + 2.5) * 2, (s + 2.5) * 2); fxg.strokeRect(q.x - s - 2.5, q.y - s - 2.5, (s + 2.5) * 2, (s + 2.5) * 2); }
+    fxg.strokeStyle = p.type === 'locker' ? '#fff' : INK; fxg.lineWidth = 1.8; fxg.lineCap = 'round';
+    fxg.beginPath(); fxg.moveTo(q.x - s * 0.7, q.y - s * 0.7); fxg.lineTo(q.x + s * 0.7, q.y + s * 0.7); fxg.moveTo(q.x + s * 0.7, q.y - s * 0.7); fxg.lineTo(q.x - s * 0.7, q.y + s * 0.7); fxg.stroke();
+    fxg.globalAlpha = 1;
+    if (isNew && now - at < HL) { const pulse = 0.5 + 0.5 * Math.sin((now - at) * 5); box(q, s + 7 + pulse * 3, [4, 3], 1 - Math.max(0, (now - at - HL + 2) / 2), 2); }
   }
 }
 
@@ -392,7 +431,7 @@ function setMode(m) {
   window.__l10.drawMain = m !== 'memory';
   if (m === 'map') {
     replay = null; stage.clear();
-    if (run) { useBuilt(run.built); world = run.world; }
+    if (run) { useBuilt(run.built); stage.syncInfra(run.built.infra.points, run.built.infra.hubs); world = run.world; }
     else { clearTimeout(previewTimer); previewTimer = setTimeout(() => { if (!run && mode === 'map') showPreview(); }, 60); }
     renderPlan();
   }
