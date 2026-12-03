@@ -20,8 +20,8 @@ Open <http://localhost:8000> (ES modules need HTTP). No build step; three.js is 
 
 | Role | Where | What you set |
 |---|---|---|
-| **City planner** | plan card, left of the map | A few red, numbered **density centres** decide the whole city: one row per centre with its own density (**− / +**, shown as the tallest building it grows, 2 to 28 floors) and **×** to remove it, **+ Add a centre** (up to four); drag a centre to move it and its ring to change its reach. Three presets to start from: **Low** (houses only, about 60 homes), **Mixed** (mostly 4–8 floors, about 750), **High** (towers up to 28 floors, about 4,800); any edit makes it **Custom**. Parks, the pond, the school and the care centre are fixed. |
-| **Fleet operator** | right column | Number of drones (**− / +**, 3–14), agent memory (fresh / retained), flight trails on / off. |
+| **City planner** | plan card, left of the map | A few red, numbered **density centres** decide the whole city: one row per centre with its own density (**− / +**, shown as the tallest building it grows, 2 to 28 floors) and **×** to remove it (press or drag along its density bar to set it directly), **+ Add a centre** (up to four); drag a centre to move it and its ring to change its reach. Three presets to start from: **Low** (houses only, about 60 homes), **Mixed** (mostly 4–8 floors, about 750), **High** (towers up to 28 floors, about 4,800); any edit makes it **Custom**. Parks, the pond, the school and the care centre are fixed. |
+| **Fleet operator** | right column | Number of drones (**− / +**, or click a dot; 3–14), agent memory (fresh / retained), flight trails on / off. |
 
 Each lot looks at the centres around it: the nearer and denser a centre, the denser the lot (the centres add up), and the result picks
 the building: houses, 4–8 floors or towers. What the small plan shows is exactly the city that runs.
@@ -46,8 +46,8 @@ and confetti that follows the parade balloon (blinds the sensor → abort). Ther
 
 | View | What it shows |
 |---|---|
-| **Map** | The 3D city between the plan (left) and the run (right): a big **play / pause** button runs one 10-minute shift of the planned city at 4× / 8× / 16×, or **Skip to results**. The plan is locked while a run plays. A log of what the drones did. |
-| **Memory** | Left: a finished run on the plan (the last three are kept), with drop points, where the drones flew and every event as an icon × count. Right: click an event, a drop point or a drone to **replay** it zoomed in (play / pause, and click or drag the timeline to jump) (the world is deterministic, so a replay re-simulates the exact moment). |
+| **Map** | The 3D city between the plan (left) and the run (right): the cards are numbered ① plan · ② fleet · ③ run; a big **play / pause** button runs one 10-minute shift of the planned city at 1× / 4× / 8× / 16×, or **Skip to results**. The plan is locked while a run plays. A log of what the drones did. |
+| **Memory** | Left: a finished run on the plan (the last three are kept), with drop points, where the drones flew and every event as an icon × count. Right: click an event, a drop point or a drone to **replay** it zoomed in (play / pause, and click or drag the timeline to jump). Memory opens already playing the run's first two-drone conflict; clicking an event type below the plan highlights those events and greys out the rest (the world is deterministic, so a replay re-simulates the exact moment). |
 
 ## Report
 

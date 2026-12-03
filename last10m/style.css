@@ -404,3 +404,25 @@ body[data-mode="memory"] #l10-status { left: 16px; max-width: calc(100% - 32px);
 #l10-timeline .dist { max-width: 260px; overflow: hidden; text-overflow: ellipsis; }
 #l10-timeline .rp-play svg { width: 14px; height: 14px; }
 #l10-score .rp3 .ch .same { display: inline-block; margin-top: 4px; font-size: 11px; font-weight: 600; padding: 2px 8px; border-radius: 999px; background: var(--ink); color: #fff; }
+/* v3.1e: steps, light-red selection, clickable bars and dots, event focus in Memory */
+#l10 .stepno { display: inline-grid; place-items: center; width: 22px; height: 22px; border-radius: 50%; background: var(--ink); color: #fff; font: 700 12px Inter, sans-serif; margin-right: 8px; vertical-align: 2px; }
+#l10-board .run .head, #l10-board .fleetcard .head { display: flex; justify-content: space-between; align-items: baseline; }
+#l10-board .run .head h2, #l10-board .fleetcard .head h2 { margin: 0; font-size: 17px; }
+#l10-board .nudge { margin: -4px 0 0; font-size: 12px; color: #B5452F; background: #FBEDEA; border-radius: 10px; padding: 6px 10px; }
+#l10-plan .c-row.on { border-color: #F0B4A8; box-shadow: none; }
+#l10-plan .meter i.on { background: #F0B4A8; }
+#l10-plan .meter.live { cursor: pointer; padding: 5px 0; margin: -5px 0; touch-action: none; }
+#l10-plan .meter.live:hover i.on { background: #E89A8B; }
+#l10-board .dots button { width: 16px; height: 16px; padding: 0; border-radius: 50%; border: 1.5px solid var(--line); background: transparent; box-sizing: border-box; }
+#l10-board .dots button.on { background: var(--ink); border-color: var(--ink); }
+#l10-board .dots.live button:not(:disabled) { cursor: pointer; }
+#l10-board .dots.live button.pre { border-color: var(--ink); background: #8E8B85; }
+#l10-board .dots button:disabled { opacity: 1; cursor: default; }
+#l10-memory .m-events button { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; border: 1px solid var(--line); border-radius: 999px; padding: 3px 11px 3px 3px; background: #fff; cursor: pointer; }
+#l10-memory .m-events button[aria-pressed="true"] { border-color: var(--ink); box-shadow: 0 0 0 1px var(--ink) inset; font-weight: 600; }
+#l10-memory .m-events .evi { padding: 0; border: 0; }
+#l10-memory .m-events .evi svg { width: 14px; height: 14px; }
+#l10-memsvg.focus > * { opacity: .16; transition: opacity .2s; }
+#l10-memsvg.focus > rect { opacity: .5; }
+#l10-memsvg.focus > g.ev.hot { opacity: 1; transform-box: fill-box; transform-origin: center; transform: scale(1.35); }
+#l10-board .dots { gap: 4px; align-items: center; } #l10-board .dots button { flex: none; width: 16px; height: 16px; min-width: 0; min-height: 0; aspect-ratio: 1; line-height: 0; }
