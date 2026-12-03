@@ -49,11 +49,11 @@ What the small plan shows is exactly the city that runs; the 3D city is rebuilt 
 
 | Thing | Rule |
 |---|---|
-| **Shops** (pick-up) | the built lots nearest each density centre (more for a denser centre); a shop lot has fewer homes |
+| **Shops** (pick-up) | the built lots nearest each density centre, then more until there is about one per 150 households (at most 10), each extra one where the most homes are farthest from a shop; a shop lot has fewer homes. Orders go to a shop near the home |
 | **Yard spot** (private) | every house with a clear front; serves that house only |
 | **Rooftop** | every tower whose roof is reachable: no neighbour within one lot more than 10 m taller; residents take the lift |
 | **Ground locker** | placed greedily where it serves the most unserved households within a **200 m walk along the pavement**, ≤ 160 households each, with a penalty for the parade route and for standing under windows. Mid-rises always use lockers |
-| **Hubs** | the central plaza (10 ground slots and 4 on its tower roof), plus up to two rooftop hubs while the average flight is long; drones are shared out by demand |
+| **Hubs** | the central plaza (10 ground slots and 4 on its tower roof), plus up to two rooftop hubs while the average flight is long, never on a roof that is a drop point; drones are shared out by demand |
 
 Drop points are **not shown while planning**: they belong to the built city, so they appear when the city runs.
 
@@ -127,8 +127,8 @@ The number of pedestrians, dogs and flocks follows the city: more households bri
 | Confetti blinds the sensor | ② | trailing behind the balloon | climb, wait; after 45 s abort |
 | Car on the drop spot | ③ | yard spots | go to the backup spot at once |
 
-"Another spot" is the yard's backup spot, or the nearest locker within 150 m; with none, the drone flies home.
-A last-resort **separation guard** keeps drones at least 8 m apart horizontally or 6.4 m vertically, independent of events.
+"Another spot" is the yard's backup spot, or the nearest locker the resident can still walk to (≤ 200 m); with none, the drone flies home. A far spot is reached by a planned flight, not by sliding over at hover height.
+A last-resort **separation guard** keeps drones at least 8 m apart horizontally or 6.4 m vertically, independent of events; when it nudges a drone aside (or up or down) it checks every other drone, so it never pushes one into another.
 
 ## 8. Design and comparison
 

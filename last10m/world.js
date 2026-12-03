@@ -10,7 +10,7 @@
 import { SCALE_M, HUB } from './scenes.js';
 import { CONST, levelRank, LEVEL_TEXT } from './sim.js';
 import { PARADE_ROUTE, PARADE, balloonAt } from '../parade-environment.js';
-import { buildLots, approxObstacles, generateInfra, DEFAULT_PLAN, PAD_DZ as PLAN_PAD_DZ, blockId, sidewalkPath } from './plan.js?v=34';
+import { buildLots, approxObstacles, generateInfra, DEFAULT_PLAN, PAD_DZ as PLAN_PAD_DZ, blockId, sidewalkPath, sidewalkU, WALK_MAX_U } from './plan.js?v=36';
 
 const { SLAB, CRUISE, HOVER, DETECT_U } = CONST;
 export { LEVEL_TEXT };
@@ -104,7 +104,7 @@ export function createWorld(input = {}, { obstacles = null, low = [], roads = nu
   function makeOrder() {
     const i = orderNo++, rr = rng(((P.seed >>> 0) * 13 + i * 97 + 5) >>> 0);
     let u = rr() * totalHH, a = addresses.at(-1); for (const q of addresses) { u -= q.households; if (u <= 0) { a = q; break; } }     // a household orders: denser lots order more
-    const shop = shops.length ? shops.map((q) => ({ q, d: Math.hypot(q.x - a.door.x, q.z - a.door.z) + rr() * 30 })).sort((x, y) => x.d - y.d)[0].q : null;   // usually a shop nearby
+    const shop = shops.length ? shops.map((q) => ({ q, d: Math.hypot(q.x - a.door.x, q.z - a.door.z) + rr() * 10 })).sort((x, y) => x.d - y.d)[0].q : null;   // usually a shop nearby
     const priv = a.type === 'private';
     const o = { id: i + 1, addr: a, shop, prepS: 2 + rr() * 4, urgent: false, confettiRoll: rr(), confettiDur: 20 + rr() * 10, status: 'queued', tries: 0, drone: null, tAssigned: null, tDone: null, outcome: null, redelivered: false, tCreated: S0.t,
       car: priv && rr() < 0.22, carStay: 40 + rr() * 60, carUntil: Infinity, needConfirm: false, replyRoll: 0, replyRoll2: 0, replyDelay: 0, dogAttn: priv && rr() < 0.6, backupOK: true };
@@ -317,7 +317,7 @@ export function createWorld(input = {}, { obstacles = null, low = [], roads = nu
   function fallbackTarget(o, d) {
     const a = o.addr, here = d.target ?? a;
     if (a.type === 'private' && a.backup && !here.backup) return { x: a.backup.x, z: a.backup.z, y: 0, name: 'Backup spot', backup: true };
-    const lk = lockers.filter((q) => Math.hypot(q.x - here.x, q.z - here.z) > 1 && Math.hypot(q.x - a.x, q.z - a.z) < 30).sort((p, q) => Math.hypot(p.x - a.x, p.z - a.z) - Math.hypot(q.x - a.x, q.z - a.z))[0];
+    const lk = lockers.filter((q) => Math.hypot(q.x - here.x, q.z - here.z) > 1 && sidewalkU(a.door ?? a, q) <= WALK_MAX_U).sort((p, q) => sidewalkU(a.door ?? a, p) - sidewalkU(a.door ?? a, q))[0];   // only a locker the resident can still walk to (≤ 200 m)
     return lk ? { x: lk.x, z: lk.z, y: 0, name: `Locker ${lk.id}`, backup: true, locker: lk.id } : null;
   }
   function fallback(d, ev, why) {
@@ -682,8 +682,13 @@ export function createWorld(input = {}, { obstacles = null, low = [], roads = nu
     function sidestep(y, g, dt) {                          // the lower priority one moves out of the way (sideways, or up if there is no room)
       const L = hyp(y, g), ux = L > 1e-3 ? (y.x - g.x) / L : Math.cos(y.idx), uz = L > 1e-3 ? (y.z - g.z) / L : Math.sin(y.idx);
       const nx = y.x + ux * 1.2 * dt, nz = y.z + uz * 1.2 * dt;
-      if (!obstacles.some((o) => nx > o.x0 - 0.5 && nx < o.x1 + 0.5 && nz > o.z0 - 0.5 && nz < o.z1 + 0.5 && y.y - SLAB < o.h + 0.5) && y.y - SLAB >= lowNeed(y.x, y.z, nx, nz)) { y.x = nx; y.z = nz; }
-      else y.y += VZ * dt;
+      const to = { x: nx, y: y.y, z: nz }, crowds = S.drones.some((e) => e !== y && airborne(e) && sepQ(to, e) < HARD_Q && sepQ(to, e) < sepQ(y, e));   // stepping away from one drone must not step into another
+      if (!crowds && !obstacles.some((o) => nx > o.x0 - 0.5 && nx < o.x1 + 0.5 && nz > o.z0 - 0.5 && nz < o.z1 + 0.5 && y.y - SLAB < o.h + 0.5) && y.y - SLAB >= lowNeed(y.x, y.z, nx, nz)) { y.x = nx; y.z = nz; }
+      else {   // no room sideways: climb, or sink, whichever does not bring it closer to any drone; else stay put
+        const okY = (ny) => !S.drones.some((e) => e !== y && airborne(e) && sepQ({ x: y.x, y: ny, z: y.z }, e) < HARD_Q && sepQ({ x: y.x, y: ny, z: y.z }, e) < sepQ(y, e));
+        const up = y.y + VZ * dt, down = y.y - VZ * dt;
+        if (okY(up)) y.y = up; else if (down - SLAB > lowNeed(y.x, y.z, y.x, y.z) + 0.6 && !obstacles.some((o) => y.x > o.x0 - 0.5 && y.x < o.x1 + 0.5 && y.z > o.z0 - 0.5 && y.z < o.z1 + 0.5 && down - SLAB < o.h + 0.5) && okY(down)) y.y = down;
+      }
       if (y.goal && FLIGHT.has(y.phase)) y.needPlan = true;
     }
     for (let i = 0; i < live.length; i++) for (let j = i + 1; j < live.length; j++) {

@@ -16,7 +16,7 @@ import { createInkPass } from './ink.js?v=17';
 import { installParade } from './parade-integration.js?v=18';
 import { buildStreetscape } from './streetscape.js?v=36';
 import { installTutorial } from './tutorial.js?v=3';
-import { buildLots as planLots, DEFAULT_PLAN as PLAN_DEFAULT } from './last10m/plan.js?v=34';
+import { buildLots as planLots, DEFAULT_PLAN as PLAN_DEFAULT } from './last10m/plan.js?v=36';
 
 /* ====================================================================
    AIRSPACE — a location-aware drone delivery sandbox (synthetic, classroom only)

@@ -167,10 +167,11 @@ export function createStage({ scene, couriers, obstacles = () => [] }) {
   function faceFigures(dir) { const facing = Math.atan2(dir.x, dir.z), rx = Math.cos(facing), rz = -Math.sin(facing); for (const m of agentMeshes.values()) if (m.userData?.set) kit.orient(m, 1, 0, facing, rx, rz, false); }
   /** what a drone's camera is looking at: the drone itself and the ground (or the pad) below it */
   function focusOf(world, d) {
-    if (!d.order || d.phase === 'idle') return { x: d.x, y: SLAB + 1.2, z: d.z };
+    if (!d.order || d.phase === 'idle') return { x: d.x, y: Math.max(d.y, SLAB + 1.2), z: d.z };
     const near = ['locate', 'confirm', 'descend', 'scan', 'verify', 'wait', 'lower', 'reel', 'release', 'reelup', 'shift', 'climb'].includes(d.phase);
-    const tg = d.target ?? d.order.addr, w = near ? 0.65 : 0;
-    return { x: tg.x * w + d.x * (1 - w), y: SLAB + clampN((d.y - SLAB) * 0.45, 1.2, 6), z: tg.z * w + d.z * (1 - w) };
+    if (!near) return { x: d.x, y: d.y, z: d.z };                       // in flight: the drone is the centre of the picture
+    const tg = d.target ?? d.order.addr, ty = SLAB + (tg.y ?? 0);        // at the spot: halfway between the drone and the pad, so both stay in view
+    return { x: (tg.x + d.x) / 2, y: (d.y + ty) / 2, z: (tg.z + d.z) / 2 };
   }
   const clampN = (v, a, b) => Math.max(a, Math.min(b, v));
   let mainOnly = [];

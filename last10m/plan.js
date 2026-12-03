@@ -79,6 +79,15 @@ export function buildLots(plan, stage) {
     built.filter((l) => !shopKeys.has(l.key)).sort((a, b) => Math.hypot(a.cx - c.x, a.cz - c.z) - Math.hypot(b.cx - c.x, b.cz - c.z)).slice(0, k).forEach((l) => shopKeys.add(l.key));
   }
   if (!shopKeys.size) { const l = built.sort((a, b) => Math.hypot(a.cx, a.cz) - Math.hypot(b.cx, b.cz))[0]; if (l) shopKeys.add(l.key); }
+  // more people need more shops: about one per 150 households (at most 10); each extra one goes where the most households are
+  // farthest from a shop, so the pick-ups spread over the city instead of every drone queuing over the same pad
+  const homes = built.filter((l) => l.households > 0), totalHH = homes.reduce((a, l) => a + l.households, 0);
+  const want = Math.min(10, Math.max(shopKeys.size, Math.round(totalHH / 150)));
+  while (shopKeys.size < want) {
+    const shopsNow = built.filter((l) => shopKeys.has(l.key)), gap = (l) => Math.min(...shopsNow.map((q) => Math.hypot(q.cx - l.cx, q.cz - l.cz)));
+    const best = homes.filter((l) => !shopKeys.has(l.key)).map((l) => ({ l, score: homes.reduce((a, h) => a + (Math.hypot(h.cx - l.cx, h.cz - l.cz) < 24 ? h.households : 0), 0) * gap(l) })).sort((a, b) => b.score - a.score)[0];
+    if (!best || gap(best.l) < 20) break; shopKeys.add(best.l.key);
+  }
   for (const l of lots) if (shopKeys.has(l.key)) { l.shop = true; l.households = Math.round(l.households * 0.7); }
   return lots;
 }
@@ -194,7 +203,8 @@ export function generateInfra(lots, { obstacles = [], low = [], drones = 9 } = {
   const hubs = [{ id: 'H1', name: 'Central Plaza', x: 0, z: 0, y: 0, roof: false, slots: HUB_SLOTS_CENTRAL.map((q) => ({ ...q })) }];
   const demand = points.map((p) => ({ x: p.x, z: p.z, w: p.households }));
   const meanFlight = (hs) => { const W = demand.reduce((s, q) => s + q.w, 0) || 1; return demand.reduce((s, q) => s + q.w * Math.min(...hs.map((h) => Math.hypot(h.x - q.x, h.z - q.z))), 0) / W; };
-  const roofs = lots.filter((l) => l.kind === 'tower' || (l.kind === 'mid' && l.floors >= 5)).map((l) => ({ l, ...roofTop(l) })).filter((r) => r.box && (r.box.x1 - r.box.x0) >= 4 && (r.box.z1 - r.box.z0) >= 4);
+  const dropRoofs = new Set(points.filter((q) => q.type === 'rooftop').map((q) => q.lot));   // a roof is a hub or a drop point, never both
+  const roofs = lots.filter((l) => !dropRoofs.has(l.key) && (l.kind === 'tower' || (l.kind === 'mid' && l.floors >= 5))).map((l) => ({ l, ...roofTop(l) })).filter((r) => r.box && (r.box.x1 - r.box.x0) >= 4 && (r.box.z1 - r.box.z0) >= 4);
   while (hubs.length < 3 && meanFlight(hubs) > 35 && roofs.length) {
     let best = null;
     for (const r of roofs) { if (hubs.some((h) => h.lot === r.l.key)) continue; const x = (r.box.x0 + r.box.x1) / 2, z = (r.box.z0 + r.box.z1) / 2, m = meanFlight([...hubs, { x, z }]); if (!best || m < best.m) best = { r, x, z, m }; }
