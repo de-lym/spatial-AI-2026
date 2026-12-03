@@ -362,7 +362,10 @@ function startReplay(ix, droneId, t0, label) {
   const r = runs[ix]; if (!r) return;
   if (replay?.world) stage.clear();
   const b = useBuilt(r.built); const w = makeWorld(b, r.plan); w.run(Math.max(0, t0));
-  stage.clear(); replay = { ix, n: r.n, world: w, droneId, t0: Math.max(0, t0), tEnd: Math.max(0, t0) + 40, label }; sizeBig();
+  stage.clear(); stage.resetFocus();
+  // the replay lasts until the event it shows is over (plus a few seconds), never a fixed 40 s that could cut it off in the middle
+  const ev = r.world.state.events.find((e) => e.drone === droneId && Math.abs(e.opened - (t0 + 6)) < 0.6), tEnd = Math.max(0, t0) + (ev ? Math.min(150, Math.max(40, (ev.closedAt ?? ev.opened + 30) - t0 + 8)) : 40);
+  replay = { ix, n: r.n, world: w, droneId, t0: Math.max(0, t0), tEnd, label }; sizeBig();
   $('l10-empty').hidden = true;
 }
 function clearReplayView() { $('l10-empty').hidden = false; const g = $('l10-big').getContext('2d'); g.clearRect(0, 0, 9999, 9999); $('l10-overlay').getContext('2d').clearRect(0, 0, 9999, 9999); $('l10-labels').innerHTML = ''; $('l10-timeline').innerHTML = ''; $('l10-cam').textContent = ''; }

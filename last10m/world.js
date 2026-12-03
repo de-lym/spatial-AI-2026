@@ -30,7 +30,7 @@ export const EVENT_TYPES = Object.keys(TIER);
 
 // ------------------------------------------------------------------ constants (formerly board parameters)
 const V = 4, VZ = 1.6, LOWER = 0.28, REEL = 0.7;           // 20 m/s cruise, 1.4 m/s tether pay-out
-const HOVER_BUDGET = 75, TIME_CAP = 900, DEPART_GAP = 5, LAND_GAP = 5, HOLD_Y = 2.4, BAL_CORE = 5.8, BAL_HOLD = 8, MAX_TRIES = 2, BACKUP_DX = -3.2, PAD_DZ = 5.1;
+const RING_U = 4.4, SHOP_MAX_QUEUE = 3, HOVER_BUDGET = 75, TIME_CAP = 900, DEPART_GAP = 5, LAND_GAP = 5, HOLD_Y = 2.4, BAL_CORE = 5.8, BAL_HOLD = 8, MAX_TRIES = 2, BACKUP_DX = -3.2, PAD_DZ = 5.1;
 const SILENT_GIVE_UP = 300, SHIFT_DEFAULT = 10;   // a customer who has not answered for 5 min is not coming; a shift lasts 10 min unless the board says otherwise
 const PED_ZONE = 2.6, DOG_ZONE = 2.2, FRESH_S = 2, BATTERY_RESERVE = 20, N_DRONES = 9, GRID = 13;
 const HOVER_PHASES = new Set(['pickup', 'locate', 'confirm', 'descend', 'scan', 'verify', 'lower', 'wait', 'reel', 'shift', 'climb', 'release']);
@@ -204,17 +204,49 @@ export function createWorld(input = {}, { obstacles = null, low = [], roads = nu
     const pts = [{ x: from.x, y: L, z: from.z }, { x: to.x, y: L, z: to.z }, { x: to.x, y: to.y, z: to.z }];
     return pts.filter((p, i) => i === 0 || Math.hypot(p.x - pts[i - 1].x, p.z - pts[i - 1].z, p.y - pts[i - 1].y) > 1e-3);
   }
+  /** no-fly zones are round and only last a while: a leg whose goal lies outside a zone is bent around it (never through it), so a drone
+   *  flies on instead of waiting. A drone that is already inside steps out first. The goal itself inside a zone cannot be routed around. */
+  function topAlong(a, b) {
+    let top = 0; const n = Math.max(2, Math.ceil(Math.hypot(b.x - a.x, b.z - a.z) / 0.3));
+    for (let k = 0; k <= n; k++) { const x = a.x + (b.x - a.x) * k / n, z = a.z + (b.z - a.z) * k / n; for (const o of obstacles) if (x > o.x0 - MARGIN_U && x < o.x1 + MARGIN_U && z > o.z0 - MARGIN_U && z < o.z1 + MARGIN_U) top = Math.max(top, o.h); }
+    return top;
+  }
+  function avoidZones(from, pts, goal) {
+    for (const z of zones) {
+      if (S.t >= z.t1 || S.t < z.t0 - 8) continue;                         // active now or about to be
+      const R = z.r + 1.2, K = R * 1.35; if (hyp(goal, z) < R) continue;
+      const out = []; let a = { x: from.x, y: from.y, z: from.z };
+      if (hyp(a, z) < R) { const L = hyp(a, z) || 1; a = { x: z.x + (a.x - z.x) / L * K, y: a.y, z: z.z + (a.z - z.z) / L * K }; out.push(a); }   // already inside: step out first
+      for (const b of pts) {
+        const dx = b.x - a.x, dz = b.z - a.z, L2 = dx * dx + dz * dz;
+        if (L2 > 1e-6) {
+          const u = clamp(((z.x - a.x) * dx + (z.z - a.z) * dz) / L2, 0, 1), m = { x: a.x + dx * u, z: a.z + dz * u }, dm = hyp(m, z);
+          if (dm < R && u > 0 && u < 1 + 1e-9 || dm < R && hyp(a, z) >= R && hyp(b, z) >= R) {
+            const L = Math.sqrt(L2), ux = dx / L, uz = dz / L; let nx = m.x - z.x, nz = m.z - z.z; const nl = Math.hypot(nx, nz);
+            if (nl < 1e-3) { nx = -uz; nz = ux; } else { nx /= nl; nz /= nl; }
+            const w1 = { x: z.x + nx * K - ux * K, z: z.z + nz * K - uz * K }, w2 = { x: z.x + nx * K + ux * K, z: z.z + nz * K + uz * K };
+            const y = clamp(Math.max(a.y, b.y, topAlong(a, w1) + 2, topAlong(w1, w2) + 2, topAlong(w2, b) + 2), CRUISE, 23.5);
+            out.push({ x: w1.x, y, z: w1.z }, { x: w2.x, y, z: w2.z });
+          }
+        }
+        out.push(b); a = b;
+      }
+      pts = out;
+    }
+    return pts;
+  }
   function planLeg(d, to) {
-    const from = { x: d.x, y: Math.max(0, d.y - SLAB), z: d.z }, baseM = 50 + (d.climbOver ? 15 : 0);
+    const from = { x: d.x, y: Math.max(0, d.y - SLAB), z: d.z }, baseM = 50 + (d.climbOver ? 15 : 0) + 10 * (d.lift ?? 0);
     let pts = null;
     if (plan) { try { const r = plan(from, to, { base: baseM }); if (r?.ok && r.pts?.length) pts = r.pts.map((p) => ({ x: p.x, y: p.y, z: p.z })); } catch { pts = null; } }
     if (!pts) pts = fallbackPlan(from, to, baseM / SCALE_M);
+    pts = avoidZones(from, pts, to);
     d.path = pts; d.goal = to; d.needPlan = false; d.cruise = Math.max(CRUISE, ...pts.map((p) => p.y));
   }
   function followPath(d, dt) {                                   // returns true when the whole polyline has been flown
     if (d.needPlan && d.goal) planLeg(d, d.goal);
     const p = d.path?.[0]; if (!p) return true;
-    const sp = V * d.speedK; if (sp < 1e-6) return false;
+    const sp = V * d.speedK * (d.yieldFor ? 0.5 : 1); if (sp < 1e-6) return false;
     const dx = p.x - d.x, dz = p.z - d.z, dy = SLAB + p.y - d.y, t = Math.max(Math.hypot(dx, dz) / sp, Math.abs(dy) / (VZ * 1.6));
     if (t < 1e-6) { d.path.shift(); return d.path.length === 0; }
     if (lowGuard(d, p, dt)) return false;                      // a tree or lamp post ahead at this height: rise above it first
@@ -278,7 +310,7 @@ export function createWorld(input = {}, { obstacles = null, low = [], roads = nu
     ev.safeAction = safetyAction(d, ev);                  // safety is never left to the human: the drone acts first
     // no operator: every event follows its fixed rule (see RULE in the README); the drone carries on by itself when it is safe
     if (type === 'conflict') applyOption(d, ev, 'rule');                  // the lower drone ID goes first, the other yields
-    else { ev.waiting = true; if (['pigeon', 'gust', 'nofly'].includes(type)) { d.held = true; d.heldBy = ev.id; } }
+    else { ev.waiting = !ev.detour; if (['pigeon', 'gust', 'nofly'].includes(type) && !ev.detour) { d.held = true; d.heldBy = ev.id; } }
     setLevel(d, 'L3', `${TITLE[type]} — rule applied`);
     log(d, 'EVENT', `${TITLE[type]}: ${ev.safeAction}.`, { eventId: ev.id, tier });
     if (type === 'car') fallback(d, ev, 'A car stands on the spot');       // a car does not move soon: go to another spot at once
@@ -288,7 +320,7 @@ export function createWorld(input = {}, { obstacles = null, low = [], roads = nu
     switch (ev.type) {
       case 'ped': case 'dog': if (d.drop > 0.05) { d.phase = 'reel'; return 'reeled the parcel up and hovered'; } if (['descend', 'scan', 'verify', 'lower'].includes(d.phase)) d.phase = 'wait'; return 'stopped lowering and hovered';
       case 'conflict': d.held = true; d.heldBy = ev.id; { const o = droneOf(ev.with); o.climbOver = true; o.needPlan = true; } return 'stopped and holding; the other drone climbs 15 m to pass';
-      case 'nofly': d.held = true; d.heldBy = ev.id; return 'stopped outside the zone';
+      case 'nofly': if (ev.detour) return 'routing around the zone'; d.held = true; d.heldBy = ev.id; return 'stopped outside the zone';
       case 'gust': if (d.drop > 0.05) { d.phase = 'reel'; return 'reeled up and hovered'; } d.held = true; d.heldBy = ev.id; return 'holding position away from the building';
       case 'pigeon': d.held = true; d.heldBy = ev.id; return 'holding until the flock passes';
       case 'occluded': if (['descend', 'scan', 'verify', 'lower'].includes(d.phase)) d.phase = 'climb'; return 'climbing above the cloud';
@@ -338,7 +370,7 @@ export function createWorld(input = {}, { obstacles = null, low = [], roads = nu
       case 'assume': d.confirmed = true; setLevel(d, 'L2', 'Assuming the instructed spot'); if (d.phase === 'confirm') d.phase = 'descend'; break;
       case 'rule': case 'swap': {
         const other = droneOf(ev.with), yielder = id === 'rule' ? d : other, goer = yielder === d ? other : d;
-        yielder.held = true; yielder.heldBy = null; yielder.yieldFor = goer.id; yielder.yieldCap = S.t + 45; goer.held = false; goer.heldBy = null; goer.yieldFor = null; goer.climbOver = true; goer.needPlan = true;
+        yielder.held = true; yielder.heldBy = null; yielder.yieldFor = goer.id; yielder.yieldCap = S.t + (FLIGHT.has(yielder.phase) ? 10 : 15); goer.held = false; goer.heldBy = null; goer.yieldFor = null; goer.climbOver = true; goer.needPlan = true;
         setLevel(yielder, 'L3', `${yielder.id} yields to ${goer.id}`); setLevel(goer, 'L1', 'Proceeding'); break;
       }
     }
@@ -362,19 +394,28 @@ export function createWorld(input = {}, { obstacles = null, low = [], roads = nu
   // ---------------------------------------------------------------- orders and drones
   // a shop pad serves one drone at a time: the others queue above it, each on its own level, first come first served
   const sameShop = (a, b) => a.target?.shop && b.target?.shop && Math.hypot(a.target.x - b.target.x, a.target.z - b.target.z) < 0.5;
-  const shopQueueRank = (d) => S.drones.filter((e) => e !== d && e.order && e.phase === 'pickup' && sameShop(e, d) && e.shopArrive < d.shopArrive).length;   // first come, first served at the pad
+  const shopQueueRank = (d) => S.drones.filter((e) => e !== d && e.order && ((e.phase === 'pickup' && sameShop(e, d) && e.shopArrive < d.shopArrive) || (e.phase === 'enter' && e.leftShop && hyp(e, e.leftShop) < 2.8 && hyp(e.leftShop, d.target) < 0.5))).length;   // the one that just lifted off still counts until it is clear of the pad   // first come, first served at the pad
+  // a drop point serves one drone at a time, like a shop pad: a drone that arrives while another one is on its way to / working at the same spot
+  // flies to the holding ring (its own slot, its own level) and waits there, first come first served: it never flies onto a busy pad
+  const samePad = (a, b) => !a.target?.shop && !b.target?.shop && a.leg === 'toCustomer' && b.leg === 'toCustomer' && a.target && b.target && Math.hypot(a.target.x - b.target.x, a.target.z - b.target.z) < 2.6;
+  const padRank = (d) => S.drones.filter((e) => e !== d && e.order && !e.delivered && !e.abortedOrder && !['idle', 'return', 'leave', 'land'].includes(e.phase) && samePad(e, d) && e.padSeq < d.padSeq).length;
+  function planToCustomer(d, o) {
+    d.padSeq = ++S.seq; const r = padRank(d), h = r > 0 ? holdPoint(d, d.target) : null;
+    planLeg(d, h ? { x: h.x, y: Math.max(h.y - SLAB, CRUISE + 1.6 * r), z: h.z } : { x: o.addr.x, y: Math.max(CRUISE, (o.addr.y ?? 0) + 2.5), z: o.addr.z });
+  }
   const shopRank = (d) => S.drones.filter((e) => e !== d && e.order && (e.leg === 'toShop' || e.phase === 'pickup') && sameShop(e, d) && e.shopSeq < d.shopSeq).length;
   // first come, first served — but a drone takes the waiting order nearest to its own hub among the five oldest
-  function nextOrder(d) { const q = orders.filter((o) => o.status === 'queued').sort((a, b) => a.id - b.id).slice(0, 5); if (!d) return q[0] ?? null; return q.sort((a, b) => Math.hypot(a.addr.x - d.home.x, a.addr.z - d.home.z) - Math.hypot(b.addr.x - d.home.x, b.addr.z - d.home.z))[0] ?? null; }
+  function nextOrder(d) { const busyShop = (o) => o.shop && S.drones.filter((e) => e.order && e.target?.shop && Math.hypot(e.target.x - o.shop.x, e.target.z - o.shop.z) < 0.5 && (e.leg === 'toShop' || e.phase === 'pickup')).length >= SHOP_MAX_QUEUE;   // a shop with three drones already in line: the order waits, the drone stays at the hub
+    const q = orders.filter((o) => o.status === 'queued' && !busyShop(o)).sort((a, b) => a.id - b.id).slice(0, 5); if (!d) return q[0] ?? null; return q.sort((a, b) => Math.hypot(a.addr.x - d.home.x, a.addr.z - d.home.z) - Math.hypot(b.addr.x - d.home.x, b.addr.z - d.home.z))[0] ?? null; }
   function assign(d, o) {
     o.status = 'active'; o.drone = d.id; o.tAssigned = S.t; if (o.tries > 0) o.redelivered = true;
     d.shopSeq = ++S.seq; d.order = o; d.carrying = !o.shop; d.pickStep = null; d.leg = o.shop ? 'toShop' : 'toCustomer';
     d.target = o.shop ? { x: o.shop.x, z: o.shop.z, y: 0, name: o.shop.name, shop: true } : { x: o.addr.x, z: o.addr.z, y: o.addr.y, name: o.addr.name, original: true };
     d.phase = 'enter'; d.drop = 0; d.hover = 0; d.waitT = 0; d.escalated = false; d.approved = false; d.confirmed = false; d.confettiDone = false; d.lmCount = 0; d.delivered = false; d.abortedOrder = false;
-    d.climbOver = false; d.zoneSeen = new Set(); d.route = [{ x: d.x, y: d.y, z: d.z }]; d.routeLog = S.t; d.series = []; d.scanned = false; d.seenAt = -99; d.gustIgnore = 0; d.speedK = 1;
+    d.climbOver = false; d.lift = 0; d.leftShop = null; d.zoneSeen = new Set(); d.route = [{ x: d.x, y: d.y, z: d.z }]; d.routeLog = S.t; d.series = []; d.scanned = false; d.seenAt = -99; d.gustIgnore = 0; d.speedK = 1;
     d.know = { ox: o.addr.x - GRID / 2, oz: o.addr.z - GRID / 2, state: new Uint8Array(GRID * GRID), seen: new Float32Array(GRID * GRID).fill(-99) };
     { const r = o.shop ? shopRank(d) : 0, h = r > 0 ? holdPoint(d, d.target) : null;      // a shop already has a drone coming: fly straight to the holding ring
-      planLeg(d, h ? { x: h.x, y: Math.max(h.y - SLAB, CRUISE + 1.6 * r), z: h.z } : { x: d.target.x, y: Math.max(CRUISE, (d.target.y ?? 0) + 2.5), z: d.target.z }); }
+      if (o.shop) planLeg(d, h ? { x: h.x, y: Math.max(h.y - SLAB, CRUISE + 1.6 * r), z: h.z } : { x: d.target.x, y: Math.max(CRUISE, (d.target.y ?? 0) + 2.5), z: d.target.z }); else planToCustomer(d, o); }
     setLevel(d, 'L0', 'Departed'); d.maxLevel = 'L0';
     log(d, 'DEPART', `${d.id} takes order #${o.id}${o.urgent ? ' (URGENT)' : ''}: ${o.shop ? `pick up at ${o.shop.name}, deliver to ${o.addr.name}` : `deliver to ${o.addr.name}`}, cruising at ${Math.round(d.cruise * SCALE_M)} m.`);
   }
@@ -386,10 +427,10 @@ export function createWorld(input = {}, { obstacles = null, low = [], roads = nu
     if (d.y - SLAB >= need - 1e-3) return false;
     d.y = Math.min(d.y + VZ * dt * 1.5, SLAB + need); return true;
   }
-  /** where a drone waits its turn for a busy pad: not on top of it, but on a ring 3.4 u (17 m) around it, its own slot by ID,
+  /** where a drone waits its turn for a busy pad: not on top of it, but on a ring 4.4 u (22 m) around it, its own slot by ID,
    *  at a height that clears the buildings there. Two waiting drones are never in the same column. */
   function holdPoint(d, pad) {
-    const a = d.idx * (Math.PI * 2 / Math.max(N, 6)) + 0.35, x = pad.x + Math.cos(a) * 3.4, z = pad.z + Math.sin(a) * 3.4;
+    const a = d.idx * (Math.PI * 2 / Math.max(N, 6)) + 0.35, x = pad.x + Math.cos(a) * RING_U, z = pad.z + Math.sin(a) * RING_U;
     let top = 0;                                           // the whole way out from the pad must be clear, not only the holding point
     for (let k = 0; k <= 8; k++) { const px = pad.x + (x - pad.x) * k / 8, pz = pad.z + (z - pad.z) * k / 8; for (const o of obstacles) if (px > o.x0 - MARGIN_U && px < o.x1 + MARGIN_U && pz > o.z0 - MARGIN_U && pz < o.z1 + MARGIN_U) top = Math.max(top, o.h); }
     return { x, z, y: SLAB + Math.max(CRUISE, top + 2, (pad.y ?? 0) + 3) };
@@ -474,8 +515,10 @@ export function createWorld(input = {}, { obstacles = null, low = [], roads = nu
     if (d.yieldFor) {                                     // yielding: wait until the other drone has gone by (or finished at the pad), at most 45 s
       const g = droneOf(d.yieldFor), gone = !g.order || ['idle', 'land', 'leave', 'return'].includes(g.phase);
       const clear = gone || (hyp(d, g) > 3.6 && hyp(aheadOf(d, 2.5), g) > 3.6 && hyp(aheadOf(d, 2.5), aheadOf(g, 2.5)) > 3.6);
-      if (!clear && S.t < d.yieldCap) { if (!FLIGHT.has(d.phase) && d.target && d.y - SLAB > HOVER + 1) holdAt(d, d.target, dt); return; }   // at a pad: clear the column for the other drone
-      d.yieldFor = null; d.held = false; setLevel(d, 'L0', 'Resumed');
+      if (!clear && S.t < d.yieldCap) {
+        if (!FLIGHT.has(d.phase)) { if (d.target && d.y - SLAB > HOVER + 1) holdAt(d, d.target, dt); return; }   // at a pad: clear the column for the other drone
+        d.held = false;                                   // in the air a yield is never a stop: keep flying at half speed while the other drone climbs over and goes by
+      } else { d.yieldFor = null; d.held = false; setLevel(d, 'L0', 'Resumed'); }
     }
     if (d.hold || d.held || (d.sepStop ?? 0) > S.t) return;
     const o = d.order, T = d.target, ground = SLAB + (T?.y ?? 0);
@@ -501,9 +544,9 @@ export function createWorld(input = {}, { obstacles = null, low = [], roads = nu
         }
         if (d.pickStep === 'wait') { d.timer += dt; if (d.timer >= o.prepS + 1) { d.carrying = true; d.pickStep = 'up'; log(d, 'PICKUP', `Order #${o.id} collected at ${T.name}.`); } return; }
         if (goTo(d, T, ground + CRUISE, dt)) {
-          d.leg = 'toCustomer'; d.hover = 0; d.pickStep = null; d.target = { x: o.addr.x, z: o.addr.z, y: o.addr.y, name: o.addr.name, original: true };
+          d.leftShop = { x: T.x, z: T.z }; d.leg = 'toCustomer'; d.hover = 0; d.pickStep = null; d.target = { x: o.addr.x, z: o.addr.z, y: o.addr.y, name: o.addr.name, original: true };
           d.know = { ox: o.addr.x - GRID / 2, oz: o.addr.z - GRID / 2, state: new Uint8Array(GRID * GRID), seen: new Float32Array(GRID * GRID).fill(-99) };
-          planLeg(d, { x: o.addr.x, y: Math.max(CRUISE, o.addr.y + 2.5), z: o.addr.z }); d.phase = 'enter'; log(d, 'DELIVERING', `Flying to ${o.addr.name}.`);
+          planToCustomer(d, o); d.phase = 'enter'; log(d, 'DELIVERING', `Flying to ${o.addr.name}.`);
         }
         return;
       }
@@ -647,17 +690,21 @@ export function createWorld(input = {}, { obstacles = null, low = [], roads = nu
     const atPad = (d) => !FLIGHT.has(d.phase);
     for (let i = 0; i < live.length; i++) for (let j = i + 1; j < live.length; j++) {
       const a = live[i], b = live[j], key = `${a.id}/${b.id}`; if ((pairCool.get(key) ?? 0) > S.t) continue;
-      if (sameShop(a, b)) continue;                                                                   // drones bound for the same shop are staggered by level and queue at the pad: not an event
+      if (sameShop(a, b) || samePad(a, b)) continue;                                                                   // drones bound for the same shop are staggered by level and queue at the pad: not an event
       if (a.yieldFor === b.id || b.yieldFor === a.id) continue;                      // one of them is already yielding to the other
       const dy = Math.abs(a.y - b.y), pa = aheadOf(a, 2.5), pb = aheadOf(b, 2.5);
       const flightNear = dy < 1.3 && (hyp(a, b) < 2.4 || hyp(pa, pb) < 2.4);
       const padOverlap = (atPad(a) || atPad(b)) && hyp(a.target, b.target) < 2.6 && hyp(a, b) < 3.2 && dy < 6;
       if (!flightNear && !padOverlap) continue;
       pairCool.set(key, S.t + 6);
-      const y = lowerPriority(a, b), g = y === a ? b : a;                              // the rule: urgent first, then the lower ID; the other yields
-      if (y.event) { y.held = true; y.yieldFor = g.id; y.yieldCap = S.t + 45; g.climbOver = true; g.needPlan = true; log(y, 'YIELD', `${y.id} yields to ${g.id} (priority rule; it is already handling another event).`); continue; }   // no second event on a busy drone
+      const queued = (x) => HOVER_PHASES.has(x.phase) && Math.hypot(x.vx ?? 0, x.vz ?? 0) < 0.1;   // waiting in line, hovering at a pad or working there
+      if (!padOverlap && queued(a) && queued(b)) continue;                            // both stand still (a queue): the separation guard spaces them, nothing to decide
+      const moverOnly = !padOverlap && queued(a) !== queued(b);                       // one is stationary, the other flies past it: the mover goes over, the stationary one stays put
+      const y = moverOnly ? (queued(a) ? b : a) : lowerPriority(a, b), g = y === a ? b : a;   // the rule: urgent first, then the lower ID; the other yields
+      if (y.event) { y.held = true; y.yieldFor = g.id; y.yieldCap = S.t + (FLIGHT.has(y.phase) ? 10 : 15); g.climbOver = true; g.needPlan = true; log(y, 'YIELD', `${y.id} yields to ${g.id} (priority rule; it is already handling another event).`); continue; }   // no second event on a busy drone
       const ev = openEvent(y, 'conflict', { with: g.id, withUrgent: !!g.order?.urgent, kind2: padOverlap ? 'descent overlap' : 'path overlap' });
       if (ev) g.conflictEvent = ev;
+      if (moverOnly) { y.climbOver = true; y.needPlan = true; y.lift = Math.min(3, (y.lift ?? 0) + 1); g.climbOver = false; }
     }
   }
   /** last line of defence, independent of events and of the operator: two airborne drones never get closer than ~7 m */
@@ -704,7 +751,7 @@ export function createWorld(input = {}, { obstacles = null, low = [], roads = nu
       if (q0 < 1) { if (moving(y)) stop(y); else if (!moving(g)) sidestep(y, g, dt); }   // too close side by side: let the other pull away; both still: step aside
     }
     for (const d of S.drones) {
-      if (stopped.has(d)) { d.sepT = (d.sepT ?? 0) + dt; if (d.sepT > 4 && d.goal && FLIGHT.has(d.phase) && !d.climbOver) { d.climbOver = true; d.needPlan = true; d.sepT = 0; log(d, 'SEPARATION', 'Blocked by another drone: re-planning 15 m higher.'); } }
+      if (stopped.has(d)) { d.sepT = (d.sepT ?? 0) + dt; if (d.sepT > 3 && d.goal && FLIGHT.has(d.phase) && (d.lift ?? 0) < 3) { const first = !d.climbOver; d.climbOver = true; if (!first) d.lift = (d.lift ?? 0) + 1; d.needPlan = true; d.sepT = 0; log(d, 'SEPARATION', `Blocked by another drone: re-planning ${first ? 15 : 10} m higher.`); } }
       else d.sepT = Math.max(0, (d.sepT ?? 0) - dt * 0.5);
     }
   }
@@ -717,7 +764,13 @@ export function createWorld(input = {}, { obstacles = null, low = [], roads = nu
         if (S.t < z.t0 || S.t >= z.t1 || d.zoneSeen.has(z.id)) continue;
         const ahead = (() => { const tg = d.phase === 'leave' ? d.home : d.target, hx = tg.x - d.x, hz = tg.z - d.z, L = Math.hypot(hx, hz) || 1, m = FLIGHT.has(d.phase) ? Math.min(L, V * 2.5) : 0; return { x: d.x + hx / L * m, z: d.z + hz / L * m }; })();
         const targetIn = d.phase === 'enter' && hyp(d.target, z) < z.r && hyp(d, d.target) < 14;
-        if (hyp(d, z) < z.r + 0.6 || hyp(ahead, z) < z.r + 0.6 || targetIn) { d.zoneSeen.add(z.id); openEvent(d, 'nofly', { zone: z.id }); break; }
+        if (hyp(d, z) < z.r + 0.6 || hyp(ahead, z) < z.r + 0.6 || targetIn) {
+          d.zoneSeen.add(z.id);
+          const goal = d.phase === 'leave' || d.phase === 'return' ? d.home : d.goal ?? d.target, canGo = FLIGHT.has(d.phase) && d.goal && goal && hyp(goal, z) >= z.r + 1.2;
+          const ev = openEvent(d, 'nofly', { zone: z.id, detour: canGo });
+          if (ev && canGo) { ev.status = 'resolved'; ev.resolvedBy = 'rule'; ev.option = 'detour'; ev.resolvedAt = ev.closedAt = S.t; d.event = null; d.needPlan = true; setLevel(d, 'L1', 'Routing around a no-fly zone'); }   // the leg is re-planned around the zone: no stop
+          break;
+        }
       }
       // gust toward a building taller than the drone
       if (!d.event && gu && gu.v >= 9 && S.t >= (d.gustIgnore ?? 0) && d.y - SLAB > 1.5) {   // airborne only: a drone still on its slot is not pushed anywhere

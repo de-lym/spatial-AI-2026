@@ -329,6 +329,7 @@ function registerBuilding(g, label, typo) {
   const id = 'B-' + String(world.obstacles.length + 1).padStart(3, '0');
   const o = { id, name: label, typo, x0: b.min.x, x1: b.max.x, z0: b.min.z, z1: b.max.z, h: b.max.y - SLAB };
   if (buildingFiller) o.filler = true;
+  Object.defineProperty(o, 'group', { value: g, enumerable: false });   // so a close-up camera can cut away a building that stands in front of the subject
   world.obstacles.push(o);
   return o;
 }

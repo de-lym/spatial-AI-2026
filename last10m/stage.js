@@ -182,11 +182,33 @@ export function createStage({ scene, couriers, obstacles = () => [] }) {
     const dir = DIRS[ix % 4], f = { x: d.x + d.px, y: d.y, z: d.z + d.pz }; faceFigures(dir); aim(cellView.cam, f, 8, W / H, dir);   // every cell is welded to its drone: the drone is always the centre of the picture
     const restore = hideMain(); cellView.ink.render(scene, cellView.cam); restore(); ctx2d.drawImage(cellView.canvas, 0, 0, W, H);
   }
+  // the replay camera glides: its centre eases toward what it follows (so a change of phase never makes the picture jump), and a building
+  // that stands between the camera and the drone (or the pad it works on) is cut away for that frame, so the drone is never hidden
+  let camFocus = null, camKey = '', camAt = 0;
+  const resetFocus = () => { camFocus = null; };
+  function cutAway(points, dir) {
+    const hidden = [], rx = dir.z, rz = -dir.x, rl = Math.hypot(rx, rz) || 1, obs = obstacles();
+    for (const o of obs) {
+      if (!o.group || !o.group.visible) continue;
+      let hit = false;
+      for (const p of points) { for (const side of [0, -0.7, 0.7]) {
+        const px = p.x + rx / rl * side, pz = p.z + rz / rl * side;
+        for (let s = 0.4; s < 80 && !hit; s += 0.4) { const x = px + dir.x * s, y = p.y + dir.y * s, z = pz + dir.z * s; if (x > o.x0 && x < o.x1 && z > o.z0 && z < o.z1 && y < SLAB + o.h - 0.05) hit = true; }
+        if (hit) break; } if (hit) break; }
+      if (hit) { o.group.visible = false; hidden.push(o.group); }
+    }
+    return () => hidden.forEach((g) => { g.visible = true; });
+  }
   function renderBig(world, d, ctx2d, ix = 0, halfH = 8) {
     const W = ctx2d.canvas.width, H = ctx2d.canvas.height; bigView ??= makeView(W, H);
     if (bigView.w !== W || bigView.h !== H) { bigView.renderer.setSize(W, H, false); bigView.w = W; bigView.h = H; }
-    const f = focusOf(world, d), dir = DIRS[ix % 4]; faceFigures(dir); aim(bigView.cam, f, halfH, W / H, dir);   // the view angle changes only when the user asks for it
-    const restore = hideMain(); bigView.ink.render(scene, bigView.cam); restore(); ctx2d.drawImage(bigView.canvas, 0, 0, W, H); return bigView.cam;
+    const tg = focusOf(world, d), dir = DIRS[ix % 4], now = performance.now() / 1000, key = `${world.state.seed ?? ''}:${d.id}`;
+    if (!camFocus || key !== camKey || Math.hypot(tg.x - camFocus.x, tg.y - camFocus.y, tg.z - camFocus.z) > 12) { camFocus = { ...tg }; camKey = key; }
+    else { const k = 1 - Math.exp(-Math.min(0.25, now - camAt) * 5); camFocus.x += (tg.x - camFocus.x) * k; camFocus.y += (tg.y - camFocus.y) * k; camFocus.z += (tg.z - camFocus.z) * k; }
+    camAt = now;
+    faceFigures(dir); aim(bigView.cam, camFocus, halfH, W / H, dir);   // the view angle changes only when the user asks for it
+    const pts = [{ x: d.x, y: d.y, z: d.z }]; if (d.order && d.target && ['locate', 'confirm', 'descend', 'scan', 'verify', 'wait', 'lower', 'reel', 'release', 'reelup', 'shift', 'climb'].includes(d.phase)) pts.push({ x: d.target.x, y: SLAB + (d.target.y ?? 0) + 0.5, z: d.target.z });
+    const uncut = cutAway(pts, dir), restore = hideMain(); bigView.ink.render(scene, bigView.cam); restore(); uncut(); ctx2d.drawImage(bigView.canvas, 0, 0, W, H); return bigView.cam;
   }
   const setMainOnly = (list) => { mainOnly = list.filter(Boolean); };
   const projectWith = (cam, p, w, h) => { const v = new THREE.Vector3(p.x, p.y ?? SLAB, p.z).project(cam); return { x: (v.x + 1) / 2 * w, y: (1 - v.y) / 2 * h, front: v.z < 1 }; };
@@ -261,5 +283,5 @@ export function createStage({ scene, couriers, obstacles = () => [] }) {
     for (const t of trailState) for (const k of ['solid', 'dash']) if (t?.[k]) { trails.remove(t[k]); t[k].geometry.dispose(); }
     trailState.length = 0; target.visible = false; backup.visible = false; sensorRing.visible = false;
   }
-  return { sync, syncTrails, trails, renderCell, renderBig, projectWith, setMainOnly, resetCache, root, ISO, syncInfra, animateInfra, clear };
+  return { sync, syncTrails, trails, renderCell, renderBig, resetFocus, projectWith, setMainOnly, resetCache, root, ISO, syncInfra, animateInfra, clear };
 }

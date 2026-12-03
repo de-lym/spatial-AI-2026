@@ -121,7 +121,7 @@ The number of pedestrians, dogs and flocks follows the city: more households bri
 |---|---|---|---|
 | Pedestrian in descent zone | ① | people near doors and lockers | stop and hover; if they stay 30 s, go to another spot |
 | Two-drone conflict | ① | path or column overlap (dense cities) | the priority rule: the other drone yields |
-| No-fly zone | ① | sensitive lots, the parade | stop outside the zone and wait |
+| No-fly zone | ① | sensitive lots, the parade | route around the zone and keep flying (recorded as resolved by "detour"); wait outside only if the drone's own destination lies inside the zone |
 | Dog on drop spot | ② | houses | wait; if it stays 30 s, go to the backup spot |
 | Pigeon flock in path | ② | flocks | hold 10 s, then climb over |
 | Confetti blinds the sensor | ② | trailing behind the balloon | climb, wait; after 45 s abort |

@@ -157,3 +157,21 @@ test('presets: the 200 m locker rule is measured along the same pavement the res
   }
   assert.equal(sidewalkU({ x: 0, z: 5 }, { x: 0, z: 5 }), 0);
 });
+
+test('traffic: drones queue at a busy drop point, keep flying through a yield, route around no-fly zones and are never stopped for long en route', () => {
+  const FL = new Set(['enter', 'leave', 'return']);
+  for (const seed of [2026, 7, 99]) {
+    const plan = { ...DEFAULT_PLAN, seed }, c = cityOf(plan, 3), w = createWorld({ stage: 3, seed }, { obstacles: c.obstacles, city: c }), S = w.state, still = {};
+    let worst = 0, minQ = 9;
+    for (let t = 0; t < 600; t += 0.1) {
+      w.step(0.1);
+      for (const d of S.drones) { const mv = Math.hypot(d.vx ?? 0, d.vz ?? 0, d.vy ?? 0) > 0.05; still[d.id] = FL.has(d.phase) && d.order && !mv ? (still[d.id] ?? 0) + 0.1 : 0; worst = Math.max(worst, still[d.id]); }
+      const a = S.drones.filter((d) => d.order && d.phase !== 'idle' && d.y - SLAB > 0.6);
+      for (let i = 0; i < a.length; i++) for (let j = i + 1; j < a.length; j++) minQ = Math.min(minQ, Math.max(Math.hypot(a[i].x - a[j].x, a[i].z - a[j].z) / 2, Math.abs(a[i].y - a[j].y) / 1.6));
+    }
+    assert.ok(worst < 12, `seed ${seed}: a drone stood still in the air for ${worst.toFixed(0)} s`);   // before: up to 231 s
+    assert.ok(minQ >= 0.78, `seed ${seed}: two drones got too close (${minQ.toFixed(2)})`);
+    assert.ok(S.events.filter((e) => e.type === 'conflict').length <= 20, `seed ${seed}: too many conflicts`);   // before: up to 52
+    for (const e of S.events.filter((q) => q.type === 'nofly' && q.detour)) assert.equal(e.option, 'detour');
+  }
+});
