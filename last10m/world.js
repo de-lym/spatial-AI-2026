@@ -10,7 +10,7 @@
 import { SCALE_M, HUB } from './scenes.js';
 import { CONST, levelRank, LEVEL_TEXT } from './sim.js';
 import { PARADE_ROUTE, PARADE, balloonAt } from '../parade-environment.js';
-import { buildLots, approxObstacles, generateInfra, DEFAULT_PLAN, PAD_DZ as PLAN_PAD_DZ, blockId } from './plan.js';
+import { buildLots, approxObstacles, generateInfra, DEFAULT_PLAN, PAD_DZ as PLAN_PAD_DZ, blockId } from './plan.js?v=31';
 
 const { SLAB, CRUISE, HOVER, DETECT_U } = CONST;
 export { LEVEL_TEXT };

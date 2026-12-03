@@ -34,7 +34,17 @@ export const TEMPLATES = {
   scattered: { label: 'Scattered', centres: [{ x: -36, z: -36, r: 20, peak: 6 }, { x: 36, z: -20, r: 20, peak: 6 }, { x: -24, z: 36, r: 20, peak: 6 }, { x: 40, z: 44, r: 18, peak: 5 }] },
 };
 
+/** v3.1: the city is set by its density centres alone; three starting layouts */
+export const PRESETS = {
+  low: { label: 'Low', centres: [{ x: 0, z: -16, r: 30, peak: 1.5 }, { x: 32, z: 24, r: 26, peak: 1.5 }] },
+  mixed: { label: 'Mixed', centres: [{ x: -8, z: -8, r: 40, peak: 4 }, { x: 32, z: 24, r: 30, peak: 2.5 }, { x: -32, z: 32, r: 26, peak: 2.5 }] },
+  high: { label: 'High', centres: [{ x: -8, z: -8, r: 56, peak: 8.5 }, { x: 36, z: 36, r: 30, peak: 5.5 }] },
+};
+/** the density steps a centre can take (its peak FAR above the base) */
+export const LEVELS = [0.6, 1.5, 2.5, 4, 5.5, 7, 8.5, 10];
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+/** the tallest building a centre of this density grows on its own lot */
+export function floorsOfPeak(peak) { const far = BASE_FAR + peak; return far < FAR_MID ? 2 : far < FAR_TOWER ? clamp(Math.round(1.8 + far * 1.3), 3, 6) : clamp(Math.round(far * 3.4), 12, 28); }
 const smooth = (k) => k * k * (3 - 2 * k);
 /** a lot's own stable random number (its "identity": the same lot keeps the same style in every stage) */
 export function lotHash(key, seed = 0, salt = 0) { let h = 2166136261 ^ (seed * 31 + salt * 977); for (const ch of key) { h ^= ch.charCodeAt(0); h = Math.imul(h, 16777619); } h ^= h >>> 13; h = Math.imul(h, 0x5bd1e995); h ^= h >>> 15; return (h >>> 0) / 4294967296; }

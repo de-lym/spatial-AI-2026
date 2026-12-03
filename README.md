@@ -20,11 +20,11 @@ Open <http://localhost:8000> (ES modules need HTTP). No build step; three.js is 
 
 | Role | Where | What you set |
 |---|---|---|
-| **City planner** | small plan card, left of the map | Up to four red **density centres** on the 7 × 7 lot plan: **− / +** to remove or add, drag a centre to move it, drag its ring to change its reach, **− / +** for its peak density (FAR). Parks, the pond, the school and the care centre are fixed. Templates: single core, two cores, main street, scattered. |
-| **Fleet operator** | right column | Number of drones (**− / +**, 3–14) and agent memory (fresh / retained). |
+| **City planner** | plan card, left of the map | A few red **density centres** decide the whole city: **− / +** adds or removes one, each has its own density (**− / +**, shown as the tallest building it grows, 2 to 28 floors), drag a centre to move it and its ring to change its reach. Three presets to start from: **Low**, **Mixed**, **High**; any edit makes it **Custom**. Parks, the pond, the school and the care centre are fixed. |
+| **Fleet operator** | right column | Number of drones (**− / +**, 3–14), agent memory (fresh / retained), flight trails on / off. |
 
-The same plan is played in **three stages of one city**: the lots never change, only the density does
-(centres at 15 % / 50 % / 100 % strength): 1 · Low (houses) → 2 · Mixed (3–6 floors) → 3 · Tall (towers).
+Each lot looks at the centres around it: the nearer and denser a centre, the denser the lot (the centres add up), and the result picks
+the building: houses, 3–6 floors or towers. What the small plan shows is exactly the city that runs.
 
 ## Rules generate everything else (`last10m/plan.js`)
 
@@ -44,14 +44,14 @@ and confetti that follows the parade balloon (blinds the sensor → abort). Ther
 
 | View | What it shows |
 |---|---|
-| **Map** | The 3D city, with the small plan on the left and the run on the right: a big **play / pause** button runs the three stages (each a 10-minute shift) at 4× / 8× / 16×, or **Skip to results**. Changing the plan or the fleet stops an unfinished run. A log of what the drones did. |
-| **Memory** | Left: your plan for a finished stage, with drop points, where the drones flew and every event as an icon × count. Right: click an event, a drop point or a drone to **replay** it zoomed in (the world is deterministic, so a replay re-simulates the exact moment). |
+| **Map** | The 3D city between the plan (left) and the run (right): a big **play / pause** button runs one 10-minute shift of the planned city at 4× / 8× / 16×, or **Skip to results**. The plan is locked while a run plays. A log of what the drones did. |
+| **Memory** | Left: a finished run on the plan (the last three are kept), with drop points, where the drones flew and every event as an icon × count. Right: click an event, a drop point or a drone to **replay** it zoomed in (the world is deterministic, so a replay re-simulates the exact moment). |
 
 ## Report
 
-The three stages side by side: the city (plan, drop points, incidents), homes and orders, % in residents' hands, order → hands time,
-drop points opened / closed, how far residents walk (and lift floors), fairness by home type, fleet busy-ness with a Gantt chart per drone,
-and the events. A second run is compared with the previous plan (▲ / ▼).
+The last three runs side by side (for example Low, then High, then your own layout): the city (plan, drop points, incidents), homes and orders,
+% in residents' hands, order → hands time, drop points (and how many opened / closed against the run before), how far residents walk
+(and lift floors), fairness by home type, fleet busy-ness with a Gantt chart per drone, and the events; ▲ / ▼ against the run to the left.
 
 ## Tests
 

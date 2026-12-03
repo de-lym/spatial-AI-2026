@@ -16,7 +16,7 @@ import { createInkPass } from './ink.js?v=17';
 import { installParade } from './parade-integration.js?v=18';
 import { buildStreetscape } from './streetscape.js?v=36';
 import { installTutorial } from './tutorial.js?v=3';
-import { buildLots as planLots, DEFAULT_PLAN as PLAN_DEFAULT } from './last10m/plan.js';
+import { buildLots as planLots, DEFAULT_PLAN as PLAN_DEFAULT } from './last10m/plan.js?v=31';
 
 /* ====================================================================
    AIRSPACE — a location-aware drone delivery sandbox (synthetic, classroom only)
@@ -2486,10 +2486,7 @@ function resizeMap() { // the canvas fills the page; size comes from the map con
   const a = w / h;
   Object.assign(camera, { left: -VIEW * a, right: VIEW * a, top: VIEW, bottom: -VIEW });
   // centre the city in the area the floating panels leave free (a fixed offset: selection never moves it)
-  if (L10) {   // keep the city centred in the area left of the right-hand column (408 px)
-    const side = w > 900 ? 408 : 0;
-    camera.setViewOffset(w, h, side / 2, 0, w, h); camera.updateProjectionMatrix(); return;
-  }
+  if (L10) { camera.clearViewOffset(); camera.updateProjectionMatrix(); return; }   // Last 10m frames the city itself (app.js fitCity), between its side cards
   const rc = (id) => document.querySelector(id)?.getBoundingClientRect();
   const l = rc('.left'), f = rc('.fleet'), t = rc('.statusbar');
   const freeL = l ? l.right + 16 : 0, freeT = t ? t.bottom + 8 : 0, freeB = f ? f.top - 8 : h;
