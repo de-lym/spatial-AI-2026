@@ -20,11 +20,11 @@ Open <http://localhost:8000> (ES modules need HTTP). No build step; three.js is 
 
 | Role | Where | What you set |
 |---|---|---|
-| **City planner** | plan card, left of the map | A few red, numbered **density centres** decide the whole city: one row per centre with its own density (**− / +**, shown as the tallest building it grows, 2 to 28 floors) and **×** to remove it, **+ Add a centre** (up to four); drag a centre to move it and its ring to change its reach. Three presets to start from: **Low** (houses only, about 60 homes), **Mixed** (mostly 3–6 floors, about 540), **High** (towers up to 28 floors, about 4,800); any edit makes it **Custom**. Parks, the pond, the school and the care centre are fixed. |
+| **City planner** | plan card, left of the map | A few red, numbered **density centres** decide the whole city: one row per centre with its own density (**− / +**, shown as the tallest building it grows, 2 to 28 floors) and **×** to remove it, **+ Add a centre** (up to four); drag a centre to move it and its ring to change its reach. Three presets to start from: **Low** (houses only, about 60 homes), **Mixed** (mostly 4–8 floors, about 750), **High** (towers up to 28 floors, about 4,800); any edit makes it **Custom**. Parks, the pond, the school and the care centre are fixed. |
 | **Fleet operator** | right column | Number of drones (**− / +**, 3–14), agent memory (fresh / retained), flight trails on / off. |
 
 Each lot looks at the centres around it: the nearer and denser a centre, the denser the lot (the centres add up), and the result picks
-the building: houses, 3–6 floors or towers. What the small plan shows is exactly the city that runs.
+the building: houses, 4–8 floors or towers. What the small plan shows is exactly the city that runs.
 
 Drop points are not shown while you plan: they come from the built city, so they **pop in when the city runs**, nearest the hub first: a hand-inked black × (1930s cartoon style, white rim, black outline) standing over each yard spot, roof and locker, gently bobbing; the small plan marks them too (× yard, boxed × roof, black bar locker).
 

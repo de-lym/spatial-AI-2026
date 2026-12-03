@@ -12,7 +12,7 @@ export const STAGES = [1, 2, 3];
 export const STAGE_SCALE = { 1: 0.15, 2: 0.5, 3: 1 };
 export const STAGE_NAME = { 1: 'Low', 2: 'Mixed', 3: 'Tall' };
 export const BASE_FAR = 0.4;
-export const FAR_MID = 1.2, FAR_TOWER = 3.2;        // below 1.2: houses · 1.2–3.2: 3–6 floors · 3.2 and above: towers
+export const FAR_MID = 1.2, FAR_TOWER = 3.2;        // below 1.2: houses · 1.2–3.2: 4–8 floors · 3.2 and above: towers
 export const WALK_MAX_U = 40;                       // 200 m: the farthest a resident should walk to a drop point
 export const LOCKER_CAP_HH = 160;                   // households one ground locker can serve
 // the plaza: ten slots on the ground (clear of the four plaza trees and the tower), four more on the Dispatch Tower's roof
@@ -44,7 +44,7 @@ export const PRESETS = {
 export const LEVELS = [0.6, 1.5, 2.5, 4, 5.5, 7, 8.5, 10];
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 /** the tallest building a centre of this density grows on its own lot */
-export function floorsOfPeak(peak) { const far = BASE_FAR + peak; return far < FAR_MID ? 2 : far < FAR_TOWER ? clamp(Math.round(1.8 + far * 1.3), 3, 6) : clamp(Math.round(far * 3.4), 12, 28); }
+export function floorsOfPeak(peak) { const far = BASE_FAR + peak; return far < FAR_MID ? 2 : far < FAR_TOWER ? clamp(Math.round(2.4 + far * 1.9), 4, 8) : clamp(Math.round(far * 3.4), 12, 28); }
 const smooth = (k) => k * k * (3 - 2 * k);
 /** a lot's own stable random number (its "identity": the same lot keeps the same style in every stage) */
 export function lotHash(key, seed = 0, salt = 0) { let h = 2166136261 ^ (seed * 31 + salt * 977); for (const ch of key) { h ^= ch.charCodeAt(0); h = Math.imul(h, 16777619); } h ^= h >>> 13; h = Math.imul(h, 0x5bd1e995); h ^= h >>> 15; return (h >>> 0) / 4294967296; }
@@ -66,7 +66,7 @@ export function buildLots(plan, stage) {
     const far = farAt(centres, stage, L.cx, L.cz), kind = kindOfFar(far), r = lotHash(L.key, seed);
     const lot = { ...L, kind, far: +far.toFixed(2), fixed: false };
     if (kind === 'house') { lot.two = r < 0.5; lot.floors = 2; lot.h = lot.two ? 3.3 : 5.4; lot.households = lot.two ? 2 : 1; }
-    else if (kind === 'mid') { lot.style = r < 0.5 ? 'block' : 'stack'; lot.floors = clamp(Math.round(1.8 + far * 1.3), 3, 6); lot.h = +(lot.floors * FLOOR_U + 0.3).toFixed(2); lot.households = lot.floors * 4; }
+    else if (kind === 'mid') { lot.style = r < 0.5 ? 'block' : 'stack'; lot.floors = clamp(Math.round(2.4 + far * 1.9), 4, 8); lot.h = +(lot.floors * 0.95 + 0.4).toFixed(2); lot.households = lot.floors * 4; }
     else { lot.floors = clamp(Math.round(far * 3.4), 12, 28); lot.h = +Math.min(21.5, lot.floors * FLOOR_U).toFixed(2); lot.w = +(4.2 + r * 2).toFixed(2); lot.households = lot.floors * 6; }
     lot.name = `${kind === 'house' ? 'House' : kind === 'mid' ? 'Mid-rise' : 'Tower'} ${blockId(L.i, L.j)}`;
     return lot;

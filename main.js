@@ -16,7 +16,7 @@ import { createInkPass } from './ink.js?v=17';
 import { installParade } from './parade-integration.js?v=18';
 import { buildStreetscape } from './streetscape.js?v=36';
 import { installTutorial } from './tutorial.js?v=3';
-import { buildLots as planLots, DEFAULT_PLAN as PLAN_DEFAULT } from './last10m/plan.js?v=32';
+import { buildLots as planLots, DEFAULT_PLAN as PLAN_DEFAULT } from './last10m/plan.js?v=33';
 
 /* ====================================================================
    AIRSPACE — a location-aware drone delivery sandbox (synthetic, classroom only)
@@ -440,7 +440,7 @@ function buildPlanLot(g, x, z, L) {
     tree(g, L.two ? 0 : -4.2, -4.4, 0, 0.8); if (!L.two) tree(g, 4.4, -3.6, 0, 0.8);
     setLU(x, z, 'housing', `Residential block ${id}`);
   } else if (L.kind === 'mid') {
-    if (L.style === 'block') { ledged(g, 8.6, L.h, 4.6, 0, -0.6, TYPO.block, FLOOR_STEP); tree(g, 4.4, -4.6, 0, 0.8); }
+    if (L.style === 'block') { ledged(g, 8.6, L.h, 5.4, 0, -0.4, TYPO.block, L.h / Math.max(1, L.floors)); tree(g, 4.4, -4.6, 0, 0.8); }
     else {
       const [c0, c1, c2] = TYPO.stack.body, a = L.h * 0.42, b = L.h * 0.34, c = L.h - a - b;
       box(g, 6.4, a, 4.6, c0, 0, 0, 0.3, 0.32); box(g, 4.6, b, 3.8, c1, -0.7, a, -0.2, 0.32); box(g, 3, c, 2.8, c2, 1.1, a + b, -0.1, 0.32);

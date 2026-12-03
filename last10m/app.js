@@ -4,7 +4,7 @@
 // three runs side by side. Views: Map (plan left, run + fleet right) · Memory (a run on the plan, with a zoomed replay).
 import { createWorld, TITLE, TIER, EVENT_TYPES } from './world.js?v=13';
 import { createStage } from './stage.js?v=18';
-import { buildLots, generateInfra, approxObstacles, PRESETS, LEVELS, floorsOfPeak, FLEET_MAX, SCALE_M, LOT_HALF } from './plan.js?v=32';
+import { buildLots, generateInfra, approxObstacles, PRESETS, LEVELS, floorsOfPeak, FLEET_MAX, SCALE_M, LOT_HALF } from './plan.js?v=33';
 
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
@@ -172,7 +172,7 @@ function renderPlan() {
       ${p.centres.length < 4 ? `<button type="button" class="add" data-add="1" ${locked ? 'disabled' : ''}>${ICON.plus} Add a centre</button>` : ''}
     </div>
     <span class="small hint">Drag a red dot to move it, drag its ring to change how far it reaches.</span>
-    <div class="p-legend"><span><i style="background:${KIND_FILL.house}"></i>houses</span><span><i style="background:${KIND_FILL.mid}"></i>3–6 fl.</span><span><i style="background:${KIND_FILL.tower}"></i>towers</span><span><i style="background:${KIND_FILL.park}"></i>park</span>${R ? `<span><svg viewBox="-2 -2 4 4"><path d="M-1 -1L1 1M1 -1L-1 1" stroke="${INK}" stroke-width=".5"/></svg>yard</span><span><svg viewBox="-2 -2 4 4"><rect x="-1.6" y="-1.6" width="3.2" height="3.2" fill="#fff" stroke="${INK}" stroke-width=".4"/><path d="M-.9 -.9L.9 .9M.9 -.9L-.9 .9" stroke="${INK}" stroke-width=".45"/></svg>roof</span><span><svg viewBox="-2 -2 4 4"><rect x="-1.8" y="-1.1" width="3.6" height="2.2" fill="${INK}"/></svg>locker</span>` : ''}</div>`;
+    <div class="p-legend"><span><i style="background:${KIND_FILL.house}"></i>houses</span><span><i style="background:${KIND_FILL.mid}"></i>4–8 fl.</span><span><i style="background:${KIND_FILL.tower}"></i>towers</span><span><i style="background:${KIND_FILL.park}"></i>park</span>${R ? `<span><svg viewBox="-2 -2 4 4"><path d="M-1 -1L1 1M1 -1L-1 1" stroke="${INK}" stroke-width=".5"/></svg>yard</span><span><svg viewBox="-2 -2 4 4"><rect x="-1.6" y="-1.6" width="3.2" height="3.2" fill="#fff" stroke="${INK}" stroke-width=".4"/><path d="M-.9 -.9L.9 .9M.9 -.9L-.9 .9" stroke="${INK}" stroke-width=".45"/></svg>roof</span><span><svg viewBox="-2 -2 4 4"><rect x="-1.8" y="-1.1" width="3.6" height="2.2" fill="${INK}"/></svg>locker</span>` : ''}</div>`;
 }
 let drag = null;
 const svgPt = (svg, e) => { const r = svg.getBoundingClientRect(); return { x: -62 + (e.clientX - r.left) / r.width * 124, z: -62 + (e.clientY - r.top) / r.height * 124 }; };
@@ -406,8 +406,8 @@ function renderScore() {
       <div class="rh">Order → hands</div>${cell((c, r, i) => big(c.toHandMin, ' min', `flight ${fmtN(c.flightMin, ' min')}`, P(i)?.toHandMin, -1))}
       <div class="rh">Drop points</div>${cell((c, r, i) => { return `${bars([['yard', c.points.private, maxYard, INK, c.points.private], ['roof', c.points.rooftop, maxBox, MUTED, c.points.rooftop], ['locker', c.points.locker, maxBox, '#B9B5AE', c.points.locker]])}<span class="sub">${r.built.infra.hubs.length} hub${r.built.infra.hubs.length > 1 ? 's' : ''}</span>`; })}
       <div class="rh">Residents walk</div>${cell((c, r, i) => big(c.walkAvgM, ' m', `longest ${fmtN(c.walkMaxM, ' m')} · ${c.liftFloors != null ? `lift ${Math.round(c.liftFloors)} floors` : 'no lifts'} · ${c.coveragePct}% within 200 m`, P(i)?.walkAvgM, -1))}
-      <div class="rh">Fairness: in hands by home type</div>${cell((c) => bars(['house', 'mid', 'tower'].map((k) => [k === 'mid' ? '3–6 fl.' : k, c.fair[k].handedPct ?? 0, 100, k === 'tower' ? INK : k === 'mid' ? MUTED : '#B9B5AE', c.fair[k].orders ? `${c.fair[k].handedPct}%` : '—'])))}
-      <div class="rh">Walk by home type</div>${cell((c) => bars(['house', 'mid', 'tower'].map((k) => [k === 'mid' ? '3–6 fl.' : k, c.fair[k].walkM ?? 0, maxWalk, '#8E8B85', c.fair[k].walkM != null ? `${Math.round(c.fair[k].walkM)} m` : '—'])))}
+      <div class="rh">Fairness: in hands by home type</div>${cell((c) => bars(['house', 'mid', 'tower'].map((k) => [k === 'mid' ? '4–8 fl.' : k, c.fair[k].handedPct ?? 0, 100, k === 'tower' ? INK : k === 'mid' ? MUTED : '#B9B5AE', c.fair[k].orders ? `${c.fair[k].handedPct}%` : '—'])))}
+      <div class="rh">Walk by home type</div>${cell((c) => bars(['house', 'mid', 'tower'].map((k) => [k === 'mid' ? '4–8 fl.' : k, c.fair[k].walkM ?? 0, maxWalk, '#8E8B85', c.fair[k].walkM != null ? `${Math.round(c.fair[k].walkM)} m` : '—'])))}
       <div class="rh">Fleet</div>${cell((c, r, i) => `${big(c.busyPct, '% busy', `${c.drones} drones · ${c.conflicts} conflicts`, P(i)?.busyPct, -1)}${ganttSVG(r.world.state)}`)}
       <div class="rh">Events</div>${cell((c) => `<div class="icons">${EVENT_TYPES.filter((t) => c.byType[t]).map((t) => `<span>${evIcon(t, 16)}×${c.byType[t]}</span>`).join('') || '<span class="sub">none</span>'}</div><span class="sub">${c.fallbacks} moved to another spot · ${c.returned} sent home</span>`)}
     </div>
