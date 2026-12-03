@@ -396,3 +396,10 @@ body[data-mode="memory"] #l10-status { left: 16px; max-width: calc(100% - 32px);
 #l10-plan .plan-svg g.ctr { cursor: grab; }
 #l10-plan { max-height: calc(100% - 100px); }
 #l10-plan .p-sum.diff b { font-size: 12px; } #l10-plan .p-sum.diff { white-space: nowrap; justify-content: center; }
+/* v3.1d: replay play / pause and scrubbing */
+#l10-timeline .rp-play { flex: none; width: 36px; height: 36px; min-width: 36px; border-radius: 50%; border: 0; background: var(--ink); display: grid; place-items: center; padding: 0; box-shadow: 2px 2px 0 #8E8B85; }
+#l10-timeline .track { cursor: pointer; height: 24px; } #l10-timeline .track .line, #l10-timeline .track .fill { top: 10px; }
+#l10-timeline .track .knob { position: absolute; top: 5px; width: 14px; height: 14px; border-radius: 50%; background: #fff; border: 2px solid var(--ink); transform: translateX(-7px); pointer-events: none; }
+#l10-timeline .tick { top: 6px; height: 12px; pointer-events: auto; }
+#l10-timeline .dist { max-width: 260px; overflow: hidden; text-overflow: ellipsis; }
+#l10-timeline .rp-play svg { width: 14px; height: 14px; }

@@ -20,13 +20,13 @@ Open <http://localhost:8000> (ES modules need HTTP). No build step; three.js is 
 
 | Role | Where | What you set |
 |---|---|---|
-| **City planner** | plan card, left of the map | A few red, numbered **density centres** decide the whole city: one row per centre with its own density (**− / +**, shown as the tallest building it grows, 2 to 28 floors) and **×** to remove it, **+ Add a centre** (up to four); drag a centre to move it and its ring to change its reach. Three presets to start from: **Low**, **Mixed**, **High**; any edit makes it **Custom**. Parks, the pond, the school and the care centre are fixed. |
+| **City planner** | plan card, left of the map | A few red, numbered **density centres** decide the whole city: one row per centre with its own density (**− / +**, shown as the tallest building it grows, 2 to 28 floors) and **×** to remove it, **+ Add a centre** (up to four); drag a centre to move it and its ring to change its reach. Three presets to start from: **Low** (houses only, about 60 homes), **Mixed** (mostly 3–6 floors, about 540), **High** (towers up to 28 floors, about 4,800); any edit makes it **Custom**. Parks, the pond, the school and the care centre are fixed. |
 | **Fleet operator** | right column | Number of drones (**− / +**, 3–14), agent memory (fresh / retained), flight trails on / off. |
 
 Each lot looks at the centres around it: the nearer and denser a centre, the denser the lot (the centres add up), and the result picks
 the building: houses, 3–6 floors or towers. What the small plan shows is exactly the city that runs.
 
-Drop points are not shown while you plan: they come from the built city, so they **appear when the city runs**, on the big map (a black × in a circle for a yard spot, in a square for a rooftop, a black box for a locker) and on the small plan. Points that are new since the last run get a dashed outline for a few seconds, and removed ones a fading grey one; the plan card says how many ("+14 new · −25 removed vs run 1").
+Drop points are not shown while you plan: they come from the built city, so they **pop in when the city runs**, nearest the hub first: a hand-inked black × (1930s cartoon style, white rim, black outline) standing over each yard spot, roof and locker, gently bobbing; the small plan marks them too (× yard, boxed × roof, black bar locker).
 
 ## Rules generate everything else (`last10m/plan.js`)
 
@@ -47,12 +47,12 @@ and confetti that follows the parade balloon (blinds the sensor → abort). Ther
 | View | What it shows |
 |---|---|
 | **Map** | The 3D city between the plan (left) and the run (right): a big **play / pause** button runs one 10-minute shift of the planned city at 4× / 8× / 16×, or **Skip to results**. The plan is locked while a run plays. A log of what the drones did. |
-| **Memory** | Left: a finished run on the plan (the last three are kept), with drop points, where the drones flew and every event as an icon × count. Right: click an event, a drop point or a drone to **replay** it zoomed in (the world is deterministic, so a replay re-simulates the exact moment). |
+| **Memory** | Left: a finished run on the plan (the last three are kept), with drop points, where the drones flew and every event as an icon × count. Right: click an event, a drop point or a drone to **replay** it zoomed in (play / pause, and click or drag the timeline to jump) (the world is deterministic, so a replay re-simulates the exact moment). |
 
 ## Report
 
 The last three runs side by side (for example Low, then High, then your own layout): the city (plan, drop points, incidents), homes and orders,
-% in residents' hands, order → hands time, drop points (and how many opened / closed against the run before), how far residents walk
+% in residents' hands, order → hands time, drop points, how far residents walk
 (and lift floors), fairness by home type, fleet busy-ness with a Gantt chart per drone, and the events; ▲ / ▼ against the run to the left.
 
 ## Tests

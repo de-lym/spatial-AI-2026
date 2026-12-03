@@ -3,8 +3,8 @@
 // points, and every event is handled by a rule — nobody sits at a console. Each run is one 10-minute shift; the report puts the last
 // three runs side by side. Views: Map (plan left, run + fleet right) · Memory (a run on the plan, with a zoomed replay).
 import { createWorld, TITLE, TIER, EVENT_TYPES } from './world.js?v=13';
-import { createStage } from './stage.js?v=13';
-import { buildLots, generateInfra, approxObstacles, infraDiff, PRESETS, LEVELS, floorsOfPeak, FLEET_MAX, SCALE_M, LOT_HALF } from './plan.js?v=31';
+import { createStage } from './stage.js?v=18';
+import { buildLots, generateInfra, approxObstacles, PRESETS, LEVELS, floorsOfPeak, FLEET_MAX, SCALE_M, LOT_HALF } from './plan.js?v=32';
 
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
@@ -156,13 +156,13 @@ function renderPlan() {
   let hh = 0, towers = 0; for (const l of lots) { hh += l.households ?? 0; if (l.kind === 'tower') towers++; }
   const centres = p.centres.map((q, k) => `<circle cx="${q.x}" cy="${q.z}" r="${q.r}" fill="#D93A26" fill-opacity="${k === selC ? 0.1 : 0.04}" stroke="#D93A26" stroke-width="${k === selC ? 0.8 : 0.55}" stroke-dasharray="2.4 2" class="hdl" data-ring="${k}"/>
     <g class="ctr" data-c="${k}"><circle cx="${q.x}" cy="${q.z}" r="${k === selC ? 4.2 : 3.6}" fill="#D93A26" stroke="#fff" stroke-width="1" data-c="${k}"/><text x="${q.x}" y="${q.z + 1.5}" text-anchor="middle" font-size="4.2" font-weight="700" fill="#fff" pointer-events="none">${k + 1}</text><title>Centre ${k + 1} · up to ${floorsOfPeak(q.peak)} floors</title></g>`).join('');
-  const t = R?.built.infra.stats.byType, diff = R?.diff;
+  const t = R?.built.infra.stats.byType;
   $('l10-plan').innerHTML = `
     <div class="p-head"><h2>City plan</h2><span class="small">${locked ? 'running · locked' : 'you are the planner'}</span></div>
     <span class="seg presets" role="group" aria-label="Preset layouts">${Object.entries(PRESETS).map(([k, v]) => `<button type="button" data-preset="${k}" aria-pressed="${k === preset}" ${locked ? 'disabled' : ''}>${v.label}</button>`).join('')}<button type="button" aria-pressed="${!preset}" disabled>Custom</button></span>
     <svg id="l10-plansvg" class="plan-svg ${locked ? '' : 'edit'} mini" viewBox="-62 -62 124 124" role="img" aria-label="City plan: drag a red centre to move it, drag its ring to change its reach">${lotsSVG(lots)}${R ? infraSVG(R.built.infra) : ''}${centres}</svg>
     <div class="p-sum"><span><b>${hh}</b> homes</span><span><b>${towers}</b> towers</span>${t ? `<span><b>${t.private}</b> yard · <b>${t.rooftop}</b> roof · <b>${t.locker}</b> locker</span>` : ''}</div>
-    ${diff ? `<div class="p-sum diff">drop points vs run ${diff.vs}: <b>+${diff.opened}</b> new · <b>−${diff.closed}</b> removed</div>` : R ? '' : '<div class="p-sum diff">drop points appear when the city runs</div>'}
+    ${R ? '' : '<div class="p-sum diff">drop points appear when the city runs</div>'}
     <div class="c-list" role="list" aria-label="Density centres">${p.centres.map((q, k) => `<div class="c-row ${k === selC ? 'on' : ''}" role="listitem" data-row="${k}">
         <span class="num">${k + 1}</span>
         <span class="step sm"><button type="button" class="rnd" data-pd="-1" data-k="${k}" aria-label="Centre ${k + 1} lower" ${locked || lvlIx(q.peak) === 0 ? 'disabled' : ''}>${ICON.minus}</button><b class="far">up to ${floorsOfPeak(q.peak)} fl.</b><button type="button" class="rnd" data-pd="1" data-k="${k}" aria-label="Centre ${k + 1} higher" ${locked || lvlIx(q.peak) === LEVELS.length - 1 ? 'disabled' : ''}>${ICON.plus}</button></span>
@@ -207,11 +207,11 @@ $('l10-plan').addEventListener('mouseover', (e) => { const row = e.target.closes
 /** a plan or fleet edit: redraw now; the 3D city follows once the user stops editing */
 function planChanged() {
   store.set('l10.v31.plan', plan);
-  if (run?.done) { run = null; world = null; reveal = null; stage.syncInfra([], []); scoreOpen = false; renderScore(); }
+  if (run?.done) { run = null; world = null; stage.syncInfra([], []); scoreOpen = false; renderScore(); }
   renderPlan(); renderBoard(); renderStatus(); renderSide();
   clearTimeout(previewTimer); previewTimer = setTimeout(() => { if (!run && mode === 'map') showPreview(); }, 350);
 }
-function showPreview() { stage.clear(); world = null; reveal = null; buildCity(plan); stage.syncInfra([], []); }
+function showPreview() { stage.clear(); world = null; buildCity(plan); stage.syncInfra([], []); }
 
 // ---------------- right: run (big play / pause) + fleet ----------------
 function renderBoard() {
@@ -238,7 +238,7 @@ $('l10-board').addEventListener('click', (e) => {
   const a = e.target.closest('[data-act]')?.dataset.act; if (!a) return;
   if (a === 'play') { if (!run || run.done) startRun(); else { running = !running; renderBoard(); } }
   if (a === 'skip') { if (run?.done) { scoreOpen = true; renderScore(); } else { if (!run) startRun(); finishInstantly(); } }
-  if (a === 'stop') { reveal = null; stage.syncInfra([], []); run = null; running = false; world = null; stage.clear(); toast('Run stopped.'); renderPlan(); renderBoard(); renderSide(); renderStatus(); }
+  if (a === 'stop') { stage.syncInfra([], []); run = null; running = false; world = null; stage.clear(); toast('Run stopped.'); renderPlan(); renderBoard(); renderSide(); renderStatus(); }
   if (a === 'mem') { plan.memory = plan.memory === 'fresh' ? 'retained' : 'fresh'; planChanged(); }
   if (a === 'trails') { showTrails = !showTrails; renderBoard(); }
 });
@@ -247,9 +247,8 @@ $('l10-board').addEventListener('click', (e) => {
 function startRun() {
   if (plan.memory === 'fresh') for (const k of Object.keys(memory)) delete memory[k];
   const p = clonePlan(plan); stage.clear(); const b = buildCity(p);
-  const prev = runs.at(-1), d = prev ? infraDiff(prev.built.infra, b.infra) : null;
-  run = { n: ++runCount, plan: p, label: planLabel(p), built: b, world: makeWorld(b, p), card: null, done: false, diff: d ? { vs: prev.n, opened: d.opened, closed: d.closed } : null };
-  revealInfra(b.infra, prev?.built.infra ?? null);
+  run = { n: ++runCount, plan: p, label: planLabel(p), built: b, world: makeWorld(b, p), card: null, done: false };
+  revealInfra(b.infra);
   world = run.world; running = true; logSig = ''; scoreOpen = false; renderScore();
   if (mode !== 'map') setMode('map');
   toast(`Run ${run.n} · ${run.label}: ${b.infra.stats.households} homes, ${world.state.drones.length} drones`);
@@ -289,7 +288,6 @@ function drawMap() {
   if (fx.width !== W || fx.height !== H) { fx.width = W; fx.height = H; }
   fxg.clearRect(0, 0, W, H); if (!world) return;
   const P = (x, z, y) => { const p = stage.projectWith(city.camera, { x, z, y }, r.width, r.height); return { x: r.left + p.x, y: r.top + p.y }; };
-  drawDropPoints(P);
   const S = world.state, t = performance.now() / 1000;
   for (const e of S.events.slice(-150)) {
     const p = P(e.pos.x, e.pos.z, 0.5), live = !['resolved', 'cleared', 'closed', 'timeout'].includes(e.status) && S.t - e.opened < 40, col = TIER_COLOR[e.tier], rad = live ? 7 : 4.5;
@@ -298,31 +296,8 @@ function drawMap() {
   }
 }
 
-// ---------------- drop points on the big map: they appear when the city runs; new ones (vs the last run) are outlined for a while ----------------
-let reveal = null;   // { t0, pts: [{ p, at, isNew }], gone: [p], vs }
-function revealInfra(infra, prevInfra) {
-  const before = new Set((prevInfra?.points ?? []).map((q) => q.id)), now = new Set(infra.points.map((q) => q.id));
-  const order = [...infra.points].sort((a, b) => Math.hypot(a.x, a.z) - Math.hypot(b.x, b.z));
-  reveal = { t0: performance.now() / 1000, pts: order.map((p, i) => ({ p, at: i / Math.max(1, order.length - 1) * 1.6, isNew: !!prevInfra && !before.has(p.id) })), gone: (prevInfra?.points ?? []).filter((q) => !now.has(q.id)) };
-  stage.syncInfra([], []); setTimeout(() => { if (run?.built.infra === infra) stage.syncInfra(infra.points, infra.hubs); }, 1700);
-}
-function drawDropPoints(P) {
-  if (!reveal || !run) return;
-  const now = performance.now() / 1000 - reveal.t0, HL = 8;   // seconds the new / removed outlines stay
-  const box = (q, s, dash, alpha, lw) => { fxg.save(); fxg.globalAlpha = alpha; fxg.setLineDash(dash); fxg.lineWidth = lw; fxg.strokeStyle = INK; fxg.strokeRect(q.x - s, q.y - s, s * 2, s * 2); fxg.restore(); };
-  for (const g of reveal.gone) if (now < HL) box(P(g.x, g.z, (g.y ?? 0) + 0.4), 10, [3, 3], 0.35 * (1 - now / HL), 1.5);
-  for (const { p, at, isNew } of reveal.pts) {
-    const k = Math.max(0, Math.min(1, (now - at) / 0.35)); if (k <= 0) continue;
-    const q = P(p.x, p.z, (p.y ?? 0) + 0.4), s = (p.type === 'locker' ? 6 : 5) * (0.6 + 0.4 * k);
-    fxg.globalAlpha = k; fxg.fillStyle = '#fff'; fxg.strokeStyle = INK; fxg.lineWidth = 1.5;
-    if (p.type === 'private') { fxg.beginPath(); fxg.arc(q.x, q.y, s + 2.5, 0, 7); fxg.fill(); fxg.stroke(); }
-    else { fxg.fillStyle = p.type === 'locker' ? INK : '#fff'; fxg.fillRect(q.x - s - 2.5, q.y - s - 2.5, (s + 2.5) * 2, (s + 2.5) * 2); fxg.strokeRect(q.x - s - 2.5, q.y - s - 2.5, (s + 2.5) * 2, (s + 2.5) * 2); }
-    fxg.strokeStyle = p.type === 'locker' ? '#fff' : INK; fxg.lineWidth = 1.8; fxg.lineCap = 'round';
-    fxg.beginPath(); fxg.moveTo(q.x - s * 0.7, q.y - s * 0.7); fxg.lineTo(q.x + s * 0.7, q.y + s * 0.7); fxg.moveTo(q.x + s * 0.7, q.y - s * 0.7); fxg.lineTo(q.x - s * 0.7, q.y + s * 0.7); fxg.stroke();
-    fxg.globalAlpha = 1;
-    if (isNew && now - at < HL) { const pulse = 0.5 + 0.5 * Math.sin((now - at) * 5); box(q, s + 7 + pulse * 3, [4, 3], 1 - Math.max(0, (now - at - HL + 2) / 2), 2); }
-  }
-}
+// ---------------- drop points: they pop into the 3D city when it runs (stage.js draws and animates them) ----------------
+function revealInfra(infra) { stage.syncInfra(infra.points, infra.hubs, { pop: true }); }
 
 // ---------------- Memory: a finished run on the plan (left) + a zoomed replay (right) ----------------
 function renderMemory() {
@@ -371,16 +346,37 @@ function drawOverlay(w, d, cam) {
   for (const z of w.activeZones()) if (dist(z, d) < 14) { const q = P(z.x, z.z, 0.6); L.push({ ...q, side: 'r', cls: 'red', text: `No-fly zone · ${Math.ceil(z.t1 - S.t)} s` }); }
   const cl = w.activeCloud(); if (cl && dist(cl, d) < 14) { const q = P(cl.x, cl.z, cl.top * 0.5); L.push({ ...q, side: 'r', text: 'Confetti' }); }
   const sx = $('l10-view').clientWidth / W, sy = $('l10-view').clientHeight / H, GAP = 24, OFF = 16, vis = L.filter((l) => l.x > 0 && l.x < W && l.y > 0 && l.y < H);
-  for (const side of ['l', 'r']) { const col = vis.filter((l) => l.side === side).sort((p, q) => p.y - q.y); let last = -1e9; for (const l of col) { l.ly = Math.max(l.y, last + GAP / sy); last = l.ly; } }
+  for (const side of ['l', 'r']) { const col = vis.filter((l) => l.side === side).sort((p, q) => p.y - q.y); let last = 70 / sy - GAP / sy; for (const l of col) { l.ly = Math.max(l.y, last + GAP / sy); last = l.ly; } }
   $('l10-labels').innerHTML = vis.map((l) => `<span class="label ${l.side} ${l.cls ?? ''}" style="left:${(l.x + (l.side === 'l' ? -OFF : OFF)) * sx}px;top:${l.ly * sy}px">${esc(l.text)}</span>`).join('');
 }
 function renderTimeline(w, d) {
   const S = w.state, t0 = replay.t0, span = replay.tEnd - t0, keys = new Set(['EVENT', 'RULE', 'ADAPT', 'ABORT', 'DELIVERED', 'VERIFY_FAIL', 'PICKUP']);
-  const ev = d.log.filter((e) => e.t >= t0 && keys.has(e.code));
-  $('l10-timeline').innerHTML = `<div class="track"><div class="line"></div><div class="fill" style="width:${Math.min(100, (S.t - t0) / span * 100)}%"></div>${ev.map((e) => `<span class="tick" style="left:${(e.t - t0) / span * 100}%" data-text="${esc(`${e.time} · ${e.text}`)}"></span>`).join('')}</div>
-    <span class="dist">${esc(ev.at(-1)?.text ?? phaseText(d))}</span><button type="button" class="pill" id="l10-again">Replay again</button>`;
+  const ev = d.log.filter((e) => e.t >= t0 && keys.has(e.code)), ended = S.t >= replay.tEnd - 0.05, f = Math.min(100, (S.t - t0) / span * 100);
+  $('l10-timeline').innerHTML = `<button type="button" class="rp-play" data-rp="toggle" aria-label="${replay.paused || ended ? 'Play' : 'Pause'}">${replay.paused || ended ? '<svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4l13 8-13 8z" fill="#fff"/></svg>' : '<svg width="14" height="14" viewBox="0 0 22 22" aria-hidden="true"><rect x="4" y="3" width="5" height="16" rx="1.5" fill="#fff"/><rect x="13" y="3" width="5" height="16" rx="1.5" fill="#fff"/></svg>'}</button>
+    <div class="track" data-rp="seek" title="Click or drag to jump"><div class="line"></div><div class="fill" style="width:${f}%"></div>${ev.map((e) => `<span class="tick" style="left:${(e.t - t0) / span * 100}%" data-text="${esc(`${e.time} · ${e.text}`)}"></span>`).join('')}<span class="knob" style="left:${f}%"></span></div>
+    <span class="dist">${fmtT(S.t)} · ${esc(ev.at(-1)?.text ?? phaseText(d))}</span><button type="button" class="pill" id="l10-again">Replay again</button>`;
 }
-$('l10-timeline').addEventListener('click', (e) => { if (e.target.id === 'l10-again' && replay) startReplay(replay.ix, replay.droneId, replay.t0, replay.label); });
+/** jump to a moment of the replay: forward by stepping on, backward by re-simulating from the start (the world is deterministic) */
+function seekReplay(t) {
+  if (!replay) return; t = Math.max(replay.t0, Math.min(replay.tEnd, t));
+  const r = runs[replay.ix]; let w = replay.world;
+  if (t < w.state.t - 0.05) { w = makeWorld(useBuilt(r.built), r.plan); w.run(t); stage.clear(); replay.world = w; } else if (t > w.state.t) w.run(t - w.state.t);
+  const d = w.droneOf(replay.droneId); if (d) renderTimeline(w, d);
+}
+let scrub = false;
+const seekAt = (e) => { const tr = $('l10-timeline').querySelector('.track'); if (!tr || !replay) return; const b = tr.getBoundingClientRect(); seekReplay(replay.t0 + Math.max(0, Math.min(1, (e.clientX - b.left) / b.width)) * (replay.tEnd - replay.t0)); };
+$('l10-timeline').addEventListener('pointerdown', (e) => { if (e.target.closest('[data-rp="seek"]') && replay) { scrub = true; replay.paused = true; seekAt(e); } });
+window.addEventListener('pointermove', (e) => { if (scrub) seekAt(e); });
+window.addEventListener('pointerup', () => { scrub = false; });
+$('l10-timeline').addEventListener('click', (e) => {
+  if (!replay) return;
+  if (e.target.id === 'l10-again') { startReplay(replay.ix, replay.droneId, replay.t0, replay.label); return; }
+  if (e.target.closest('[data-rp="toggle"]')) {
+    const ended = replay.world.state.t >= replay.tEnd - 0.05;
+    if (ended) { seekReplay(replay.t0); replay.paused = false; } else replay.paused = !replay.paused;
+    const d = replay.world.droneOf(replay.droneId); if (d) renderTimeline(replay.world, d);
+  }
+});
 $('l10-rot').addEventListener('click', () => { if (replay) replay.view = ((replay.view ?? 0) + 1) % 4; });
 $('l10-know').addEventListener('click', () => { showKnow = !showKnow; $('l10-know').setAttribute('aria-pressed', String(showKnow)); });
 
@@ -408,7 +404,7 @@ function renderScore() {
       <div class="rh">Homes · orders</div>${cell((c, r, i) => big(c.households, '', `${c.received} orders in ${SHIFT_MIN} min`, P(i)?.households, 1))}
       <div class="rh">In residents' hands</div>${cell((c, r, i) => big(c.handedPct, '%', `${c.handedN} of ${c.received} · ${c.backlog} still waiting for a drone`, P(i)?.handedPct, 1))}
       <div class="rh">Order → hands</div>${cell((c, r, i) => big(c.toHandMin, ' min', `flight ${fmtN(c.flightMin, ' min')}`, P(i)?.toHandMin, -1))}
-      <div class="rh">Drop points</div>${cell((c, r, i) => { const d = i > 0 ? infraDiff(rs[i - 1].built.infra, r.built.infra) : null; return `${bars([['yard', c.points.private, maxYard, INK, c.points.private], ['roof', c.points.rooftop, maxBox, MUTED, c.points.rooftop], ['locker', c.points.locker, maxBox, '#B9B5AE', c.points.locker]])}<span class="sub">${d ? `${d.opened} opened · ${d.closed} closed vs run ${rs[i - 1].n}` : `${r.built.infra.hubs.length} hub${r.built.infra.hubs.length > 1 ? 's' : ''}`}</span>`; })}
+      <div class="rh">Drop points</div>${cell((c, r, i) => { return `${bars([['yard', c.points.private, maxYard, INK, c.points.private], ['roof', c.points.rooftop, maxBox, MUTED, c.points.rooftop], ['locker', c.points.locker, maxBox, '#B9B5AE', c.points.locker]])}<span class="sub">${r.built.infra.hubs.length} hub${r.built.infra.hubs.length > 1 ? 's' : ''}</span>`; })}
       <div class="rh">Residents walk</div>${cell((c, r, i) => big(c.walkAvgM, ' m', `longest ${fmtN(c.walkMaxM, ' m')} · ${c.liftFloors != null ? `lift ${Math.round(c.liftFloors)} floors` : 'no lifts'} · ${c.coveragePct}% within 200 m`, P(i)?.walkAvgM, -1))}
       <div class="rh">Fairness: in hands by home type</div>${cell((c) => bars(['house', 'mid', 'tower'].map((k) => [k === 'mid' ? '3–6 fl.' : k, c.fair[k].handedPct ?? 0, 100, k === 'tower' ? INK : k === 'mid' ? MUTED : '#B9B5AE', c.fair[k].orders ? `${c.fair[k].handedPct}%` : '—'])))}
       <div class="rh">Walk by home type</div>${cell((c) => bars(['house', 'mid', 'tower'].map((k) => [k === 'mid' ? '3–6 fl.' : k, c.fair[k].walkM ?? 0, maxWalk, '#8E8B85', c.fair[k].walkM != null ? `${Math.round(c.fair[k].walkM)} m` : '—'])))}
@@ -442,11 +438,11 @@ $('l10-switch').addEventListener('click', (e) => { const b = e.target.closest('[
 function toast(msg) { const t = $('toast'); if (!t) return; t.textContent = msg; t.classList.add('show'); clearTimeout(toast.h); toast.h = setTimeout(() => t.classList.remove('show'), 2600); }
 // ---------------- frame loop (called by main.js after it draws the city) ----------------
 function frame(dt) {
-  hideAirspaceDrones();
+  hideAirspaceDrones(); stage.animateInfra(performance.now() / 1000, mode === 'memory' ? 0.4 : 1);   // smaller in the close-up replay
   const pr = city.parade;
   if (mode === 'memory') {
     if (replay) {
-      const w = replay.world; if (w.state.t < replay.tEnd && !w.state.done) { let left = dt; while (left > 1e-6) { const s = Math.min(0.1, left); w.step(s); left -= s; } }
+      const w = replay.world; if (!replay.paused && w.state.t < replay.tEnd && !w.state.done) { let left = dt; while (left > 1e-6) { const s = Math.min(0.1, left); w.step(s); left -= s; } }
       const d = w.droneOf(replay.droneId); stage.sync(w, d?.id);
       if (pr?.paradeVisual && pr.engine?.paradeAtTime) pr.paradeVisual.update(pr.engine.paradeAtTime(w.state.t), w.state.t);
       if (d) { const cam = stage.renderBig(w, d, $('l10-big').getContext('2d'), replay.view ?? 0); drawOverlay(w, d, cam); $('l10-cam').innerHTML = `<span class="dot bg-red" style="width:7px;height:7px"></span>Run ${replay.n} · ${fmtT(w.state.t)} · ${esc(replay.label)}`; if ((uiClock += dt) > 0.25) { uiClock = 0; renderTimeline(w, d); } }

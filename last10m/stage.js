@@ -193,20 +193,62 @@ export function createStage({ scene, couriers, obstacles = () => [] }) {
   // ---------- v3: the generated infrastructure in 3D (lockers, rooftop pads, yard spots, rooftop hubs) ----------
   const infra = new THREE.Group(); infra.name = 'drop points'; root.add(infra);
   const padM = new THREE.MeshBasicMaterial({ color: 0x141414, side: THREE.DoubleSide }), padLight = new THREE.MeshBasicMaterial({ color: 0x8d8d8d, side: THREE.DoubleSide });
-  function syncInfra(points = [], hubs = []) {
-    while (infra.children.length) { const c = infra.children.pop(); c.traverse((o) => o.geometry?.dispose?.()); }
-    for (const p of points) {
-      const y = SLAB + (p.y ?? 0);
-      if (p.type === 'locker') {                                 // a ground locker: a small cabinet with a landing plate on top
-        const g = new THREE.Group(); const body = new THREE.Mesh(new THREE.BoxGeometry(1.0, 0.75, 0.55), M.light); body.position.y = 0.375; body.castShadow = true;
-        const top = new THREE.Mesh(new THREE.BoxGeometry(1.1, 0.06, 0.65), M.dark); top.position.y = 0.78; g.add(body, top);
-        for (let k = -1; k <= 1; k++) { const door = new THREE.Mesh(new THREE.BoxGeometry(0.26, 0.5, 0.02), M.mid); door.position.set(k * 0.3, 0.38, 0.285); g.add(door); }
-        g.position.set(p.x, y, p.z - 0.6); infra.add(g);
-      } else {
-        const r = new THREE.Mesh(new THREE.RingGeometry(p.type === 'rooftop' ? 0.75 : 0.45, p.type === 'rooftop' ? 0.88 : 0.53, 40), p.type === 'rooftop' ? padM : padLight); r.rotation.x = -Math.PI / 2; r.position.set(p.x, y + 0.04, p.z); infra.add(r);
-      }
-    }
+  // drop points: a hand-inked × "sticker" (1930s cartoon style) over each spot, always facing the camera: black brush strokes in a
+  // white rim with a black outline (white alone would vanish on the white ground), an ink blot on the ground, a pop-in and a slow breath
+  function inkTexture(seed) {
+    const S = 256, c = document.createElement('canvas'); c.width = c.height = S; const g = c.getContext('2d');
+    let r = seed * 9301 + 49297; const rnd = () => ((r = (r * 9301 + 49297) % 233280) / 233280);
+    const stroke = (x0, y0, x1, y1, w) => {   // a brush stroke: fat in the middle, tapered ends, a wobbly edge
+      const n = 28, L = [], R = [], dx = x1 - x0, dy = y1 - y0, len = Math.hypot(dx, dy), nx = -dy / len, ny = dx / len, bend = (rnd() - 0.5) * 14;
+      for (let i = 0; i <= n; i++) { const t = i / n, taper = Math.pow(Math.sin(Math.PI * Math.min(1, 0.12 + t * 0.9)), 0.6), ww = w * taper * (0.9 + rnd() * 0.2), bx = Math.sin(Math.PI * t) * bend;
+        const cx = x0 + dx * t + nx * bx, cy = y0 + dy * t + ny * bx; L.push([cx + nx * ww, cy + ny * ww]); R.push([cx - nx * ww, cy - ny * ww]); }
+      g.beginPath(); g.moveTo(...L[0]); for (const q of L.slice(1)) g.lineTo(...q); for (const q of R.reverse()) g.lineTo(...q); g.closePath();
+    };
+    const s0 = r;
+    const draw = (fill, grow) => { r = s0; g.fillStyle = fill; g.strokeStyle = fill; g.lineWidth = grow; g.lineJoin = 'round'; g.lineCap = 'round';
+      stroke(58 + rnd() * 8, 60 + rnd() * 8, 196 - rnd() * 8, 194 - rnd() * 8, 20); g.fill(); if (grow) g.stroke();
+      stroke(196 - rnd() * 8, 58 + rnd() * 8, 60 + rnd() * 8, 196 - rnd() * 8, 18); g.fill(); if (grow) g.stroke(); };
+    g.save(); g.translate(7, 8); draw('#141414', 40); g.restore();   // hard offset shadow
+    draw('#141414', 40);                                               // black outline
+    draw('#ffffff', 26);                                               // white rim
+    draw('#141414', 0);                                                // the ink
+    g.fillStyle = '#ffffff'; g.beginPath(); g.ellipse(104, 98, 9, 4.5, -0.8, 0, 7); g.fill();   // a cartoon highlight
+    const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; return t;
+  }
+  const inkTex = [1, 2, 3].map(inkTexture);
+  const blotM = new THREE.MeshBasicMaterial({ color: 0x141414, transparent: true, opacity: 0.85, side: THREE.DoubleSide });
+  let marks = [];
+  function inkMark(k, size) {
+    const g = new THREE.Group();
+    const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: inkTex[k % 3], transparent: true, depthWrite: false })); sp.scale.set(size, size, 1); sp.position.y = size * 0.6; g.add(sp);
+    const blot = new THREE.Mesh(new THREE.CircleGeometry(size * 0.2, 20), blotM); blot.rotation.x = -Math.PI / 2; blot.scale.set(1, 0.8, 1); blot.position.y = 0.06; g.add(blot);
+    return { g, sp, blot, size, phase: k * 1.37 };
+  }
+  /** pop: the marks pop in one after another, nearest the hub first, over ~1.6 s */
+  function syncInfra(points = [], hubs = [], { pop = false } = {}) {
+    while (infra.children.length) { const c = infra.children.pop(); c.traverse((o) => { o.geometry?.dispose?.(); if (o.isSprite) o.material.dispose(); }); }
+    marks = [];
+    const now = performance.now() / 1000, order = [...points].sort((a, b) => Math.hypot(a.x, a.z) - Math.hypot(b.x, b.z));
+    order.forEach((p, i) => {
+      const y = SLAB + (p.y ?? 0), m = inkMark(i, p.type === 'rooftop' ? 3.6 : p.type === 'locker' ? 2.6 : 2.8), g = new THREE.Group(); g.add(m.g);
+      if (p.type === 'locker') { m.g.position.z = 0.4; const body = new THREE.Mesh(new THREE.BoxGeometry(1.0, 0.75, 0.55), M.light); body.position.set(0, 0.375, -1.4); body.castShadow = true; g.add(body); }
+      g.position.set(p.x, y, p.z); infra.add(g);
+      m.at = pop ? now + i / Math.max(1, order.length - 1) * 1.6 : -1; marks.push(m);
+    });
     for (const h of hubs) if (h.roof) { const plate = new THREE.Mesh(new THREE.BoxGeometry(3.6, 0.08, 3.6), M.mid); plate.position.set(h.x, SLAB + h.y + 0.04, h.z); infra.add(plate); }
+    animateInfra(now);
+  }
+  const easeBack = (k) => { const c1 = 2.2, c3 = c1 + 1; return 1 + c3 * Math.pow(k - 1, 3) + c1 * Math.pow(k - 1, 2); };   // overshoots, then settles
+  function animateInfra(now = performance.now() / 1000, zoomK = 1) {
+    for (const m of marks) {
+      const k = m.at < 0 ? 1 : (now - m.at) / 0.42;
+      if (k <= 0) { m.sp.visible = false; m.blot.visible = false; continue; }
+      m.sp.visible = true; m.blot.visible = true;
+      const popS = k >= 1 ? 1 : Math.max(0.01, easeBack(k)), br = Math.sin(now * 2.3 + m.phase);
+      const sz = m.size * zoomK, sc = sz * popS * (1 + 0.035 * br);
+      m.sp.scale.set(sc, sc * (1 - 0.03 * br), 1); m.sp.position.y = sz * 0.6 + sz * 0.07 * br;   // a slow bob and squash
+      m.blot.scale.set(popS * (1 - 0.06 * br), popS * 0.8 * (1 - 0.06 * br), 1);
+    }
   }
   /** forget every actor mesh (a new world, possibly with another fleet size) */
   function clear() {
@@ -218,5 +260,5 @@ export function createStage({ scene, couriers, obstacles = () => [] }) {
     for (const t of trailState) for (const k of ['solid', 'dash']) if (t?.[k]) { trails.remove(t[k]); t[k].geometry.dispose(); }
     trailState.length = 0; target.visible = false; backup.visible = false; sensorRing.visible = false;
   }
-  return { sync, syncTrails, trails, renderCell, renderBig, projectWith, setMainOnly, resetCache, root, ISO, syncInfra, clear };
+  return { sync, syncTrails, trails, renderCell, renderBig, projectWith, setMainOnly, resetCache, root, ISO, syncInfra, animateInfra, clear };
 }

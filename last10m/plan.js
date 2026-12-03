@@ -36,9 +36,9 @@ export const TEMPLATES = {
 
 /** v3.1: the city is set by its density centres alone; three starting layouts */
 export const PRESETS = {
-  low: { label: 'Low', centres: [{ x: 0, z: -16, r: 30, peak: 1.5 }, { x: 32, z: 24, r: 26, peak: 1.5 }] },
-  mixed: { label: 'Mixed', centres: [{ x: -8, z: -8, r: 40, peak: 4 }, { x: 32, z: 24, r: 30, peak: 2.5 }, { x: -32, z: 32, r: 26, peak: 2.5 }] },
-  high: { label: 'High', centres: [{ x: -8, z: -8, r: 56, peak: 8.5 }, { x: 36, z: 36, r: 30, peak: 5.5 }] },
+  low: { label: 'Low', centres: [{ x: -8, z: -8, r: 40, peak: 0.6 }, { x: 32, z: 32, r: 30, peak: 0.6 }] },
+  mixed: { label: 'Mixed', centres: [{ x: -8, z: -8, r: 80, peak: 2.5 }, { x: 36, z: 36, r: 40, peak: 1.5 }] },
+  high: { label: 'High', centres: [{ x: -8, z: -8, r: 90, peak: 10 }, { x: 36, z: 36, r: 46, peak: 7 }] },
 };
 /** the density steps a centre can take (its peak FAR above the base) */
 export const LEVELS = [0.6, 1.5, 2.5, 4, 5.5, 7, 8.5, 10];
