@@ -20,8 +20,8 @@ Open <http://localhost:8000> (ES modules need HTTP). No build step; three.js is 
 
 | Role | Where | What you set |
 |---|---|---|
-| **City planner** | **Plan** (left) | Up to four red **density centres** on the 7 × 7 lot plan: click to add, drag to move, drag the ring to change its reach, a slider for its peak density (FAR). Parks, the pond, the school and the care centre are fixed. Templates: single core, two cores, main street, scattered. |
-| **Fleet operator** | **Plan** (right) | Number of drones (3–14) and agent memory (fresh / retained). |
+| **City planner** | small plan card, left of the map | Up to four red **density centres** on the 7 × 7 lot plan: **− / +** to remove or add, drag a centre to move it, drag its ring to change its reach, **− / +** for its peak density (FAR). Parks, the pond, the school and the care centre are fixed. Templates: single core, two cores, main street, scattered. |
+| **Fleet operator** | right column | Number of drones (**− / +**, 3–14) and agent memory (fresh / retained). |
 
 The same plan is played in **three stages of one city**: the lots never change, only the density does
 (centres at 15 % / 50 % / 100 % strength): 1 · Low (houses) → 2 · Mixed (3–6 floors) → 3 · Tall (towers).
@@ -40,12 +40,11 @@ Every event is handled by a rule: pedestrians and dogs under the drone (wait, th
 (straight to the backup), pigeon flocks (climb and wait), two-drone conflicts (separation rule), no-fly zones (sensitive lots and the parade),
 and confetti that follows the parade balloon (blinds the sensor → abort). There are no urgent orders, no customer replies and no gusts.
 
-## Three views
+## Two views
 
 | View | What it shows |
 |---|---|
-| **Plan** | The plan editor, with the drop points and hubs the rules would generate for the stage you preview; the 3D city behind follows the plan. |
-| **Map** | The 3D city, live. Each stage is a 10-minute shift; watch at 4× / 8× / 16×, or **Results now**. A log of what the drones did. |
+| **Map** | The 3D city, with the small plan on the left and the run on the right: a big **play / pause** button runs the three stages (each a 10-minute shift) at 4× / 8× / 16×, or **Skip to results**. Changing the plan or the fleet stops an unfinished run. A log of what the drones did. |
 | **Memory** | Left: your plan for a finished stage, with drop points, where the drones flew and every event as an icon × count. Right: click an event, a drop point or a drone to **replay** it zoomed in (the world is deterministic, so a replay re-simulates the exact moment). |
 
 ## Report

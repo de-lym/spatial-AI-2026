@@ -28,26 +28,32 @@ let plan = { ...DEFAULT_PLAN, ...store.get('l10.v3.plan', {}) };
 plan.centres = (plan.centres ?? DEFAULT_PLAN.centres).map((c) => ({ ...c }));
 const memory = store.get('l10.v3.memory', {});
 let prevReport = store.get('l10.v3.prev', null);          // the previous plan's results, for ▲ / ▼
-let mode = 'plan', previewStage = 3, selC = 0, speedIx = 1, running = true, showTrails = true, showKnow = false, scoreOpen = false;
+let mode = 'map', selC = 0, speedIx = 1, running = false, showTrails = true, showKnow = false, scoreOpen = false;
 let built = null;                                          // { stage, sig, lots, data, infra }
-let run = null;                                            // { kind: 'watch' | 'instant', cur, stages: { [s]: { built, world, card } }, done }
+let run = null, lastRun = null;                                            // { kind: 'watch' | 'instant', cur, stages: { [s]: { built, world, card } }, done }
 let world = null;                                          // the world on screen (the live one in Map)
 let memStage = 1, replay = null, uiClock = 0, memClock = 0, logSig = '', previewTimer = 0;
 
 // ---------------- building a stage: geometry (main.js) → measured obstacles → infrastructure rules ----------------
-const planSig = (s) => JSON.stringify([plan.centres.map((c) => [Math.round(c.x), Math.round(c.z), Math.round(c.r), c.peak]), plan.seed, plan.drones, s]);
-function buildStage(s) {
-  const sig = planSig(s); if (built && built.sig === sig) return built;
-  const lots = buildLots(plan, s);
+const planSig = (p, s) => JSON.stringify([p.centres.map((c) => [Math.round(c.x), Math.round(c.z), Math.round(c.r), c.peak]), p.seed, p.drones, s]);
+/** put a built stage on screen (geometry, route cache, drop-point markers); a no-op when it is already there */
+function useBuilt(b) {
+  if (built === b || built?.sig === b.sig) { built = b; return b; }
+  city.buildPlanCity(b.lots); planCache.clear(); stage.resetCache(); stage.syncInfra(b.infra.points, b.infra.hubs);
+  built = b; return b;
+}
+function buildStage(s, p = plan) {
+  const sig = planSig(p, s); if (built && built.sig === sig) return built;
+  const lots = buildLots(p, s);
   city.buildPlanCity(lots);
   const data = city.exportCity();
-  const infra = generateInfra(lots, { obstacles: data.obstacles, low: data.low, drones: plan.drones });
+  const infra = generateInfra(lots, { obstacles: data.obstacles, low: data.low, drones: p.drones });
   planCache.clear(); stage.resetCache(); stage.syncInfra(infra.points, infra.hubs);
   built = { stage: s, sig, lots, data, infra };
   return built;
 }
-function makeWorld(b) {
-  return createWorld({ stage: b.stage, seed: plan.seed, memory: plan.memory, drones: plan.drones, shiftMin: SHIFT_MIN },
+function makeWorld(b, p = run?.plan ?? plan) {
+  return createWorld({ stage: b.stage, seed: p.seed, memory: p.memory, drones: p.drones, shiftMin: SHIFT_MIN },
     { obstacles: b.data.obstacles, low: b.data.low, roads: b.data.roads, tiles: b.data.tiles, memory, plan: planner, city: { lots: b.lots, ...b.infra } });
 }
 // the AIRSPACE route planner decides every leg (building volumes + clearance, restricted volumes, landing columns); cached per city
@@ -115,92 +121,92 @@ function clustersSVG(S, { click = false, r = 2.2 } = {}) {
     return `<g${click ? ` class="clk" data-ev="${c.first.id}"` : ''}>${svgEvIcon(c.type, x, y, r)}${c.n > 1 ? `<text x="${x + r * 0.9}" y="${y - r * 0.7}" font-size="${r * 1.05}" font-weight="700" fill="${INK}" stroke="#fff" stroke-width=".35" paint-order="stroke">×${c.n}</text>` : ''}<title>${esc(TITLE[c.type])} × ${c.n}</title></g>`; }).join('');
 }
 
-// ---------------- Plan view ----------------
+// ---------------- left: the compact city plan (always beside the map) ----------------
+/** the stage the small plan shows: the stage running now, else the tallest stage (where a plan shows most) */
+const planStage = () => (run && !run.done ? Math.min(3, Math.ceil(run.cur)) : 3);
+const SPOTS = [{ x: -36, z: -36 }, { x: 36, z: 36 }, { x: -36, z: 36 }, { x: 36, z: -36 }, { x: 0, z: -40 }, { x: 40, z: 0 }];
+const LAYOUT_NAME = { single: 'One core', twin: 'Two cores', street: 'Street', scattered: 'Scattered' };
 function renderPlan() {
-  const lots = buildLots(plan, previewStage), quick = generateInfra(lots, { obstacles: approxObstacles(lots), drones: plan.drones });
-  const c = plan.centres[selC];
-  const centres = plan.centres.map((q, k) => `<circle cx="${q.x}" cy="${q.z}" r="${q.r}" fill="#D93A26" fill-opacity="${k === selC ? 0.08 : 0.04}" stroke="#D93A26" stroke-width="${k === selC ? 0.55 : 0.35}" stroke-dasharray="2 1.6" class="hdl" data-ring="${k}"/>
-    <circle cx="${q.x}" cy="${q.z}" r="${k === selC ? 2.4 : 2}" fill="#D93A26" stroke="#fff" stroke-width=".6" class="ctr" data-c="${k}"/><circle cx="${q.x + q.r}" cy="${q.z}" r="1.4" fill="#fff" stroke="#D93A26" stroke-width=".5" class="hdl" data-h="${k}"/>`).join('');
+  const s = planStage(), lots = buildLots(plan, s), c = plan.centres[selC];
+  const centres = plan.centres.map((q, k) => `<circle cx="${q.x}" cy="${q.z}" r="${q.r}" fill="#D93A26" fill-opacity="${k === selC ? 0.1 : 0.04}" stroke="#D93A26" stroke-width="${k === selC ? 0.8 : 0.55}" stroke-dasharray="2.4 2" class="hdl" data-ring="${k}"/>
+    <circle cx="${q.x}" cy="${q.z}" r="${k === selC ? 3.6 : 2.9}" fill="#D93A26" stroke="#fff" stroke-width="1" class="ctr" data-c="${k}"><title>Centre ${k + 1} · FAR ${q.peak}</title></circle>`).join('');
+  const layout = Object.keys(TEMPLATES).find((k) => JSON.stringify(TEMPLATES[k].centres) === JSON.stringify(plan.centres.map(({ x, z, r, peak }) => ({ x, z, r, peak }))));
   $('l10-plan').innerHTML = `
-    <div class="p-head"><div><h2>Plan the city</h2><p>Place up to four density centres. Drag a centre to move it, drag its ring to change its reach. The same plan is played in three stages, from houses to towers.</p></div></div>
-    <div class="p-tools"><span class="seg" role="group" aria-label="Preview stage">${[1, 2, 3].map((s) => `<button type="button" data-prev="${s}" aria-pressed="${s === previewStage}">${s} · ${STAGE_NAME[s]}</button>`).join('')}</span>
-      <span class="tpl">${Object.entries(TEMPLATES).map(([k, t]) => `<button type="button" class="pill" data-tpl="${k}">${esc(t.label)}</button>`).join('')}</span></div>
-    <svg id="l10-plansvg" class="plan-svg edit" viewBox="${-EXT} ${-EXT} ${EXT * 2} ${EXT * 2}" role="img" aria-label="Density plan of the city">${lotsSVG(lots, { labels: true })}${infraSVG(quick)}${centres}</svg>
-    <div class="p-sel">${c ? `<span style="color:#D93A26;font-weight:600">Centre ${selC + 1}</span><label for="l10-peak" class="small">Peak density</label><input id="l10-peak" type="range" min="1" max="10" step="1" value="${c.peak}"><b style="min-width:52px">FAR ${c.peak}</b><button type="button" class="pill" data-del="1">Remove</button>`
-      : `<span class="small">${plan.centres.length < 4 ? 'Click an empty spot on the plan to add a density centre.' : 'Select a centre to change it.'}</span>`}</div>
-    <div class="p-legend"><span><i style="background:${KIND_FILL.house}"></i>houses</span><span><i style="background:${KIND_FILL.mid}"></i>3–6 floors</span><span><i style="background:${KIND_FILL.tower}"></i>towers</span><span><i style="background:${KIND_FILL.park}"></i>park (fixed)</span>
-      <span><svg viewBox="-2 -2 4 4"><circle r="1" fill="#fff" stroke="${INK}" stroke-width=".4"/></svg>yard spot</span><span><svg viewBox="-2 -2 4 4"><rect x="-1.4" y="-1.4" width="2.8" height="2.8" fill="#fff" stroke="${INK}" stroke-width=".4"/><circle r=".6" fill="${INK}"/></svg>rooftop</span><span><svg viewBox="-2 -2 4 4"><rect x="-1.7" y="-1.1" width="3.4" height="2.2" fill="${INK}"/></svg>locker</span><span><svg viewBox="-3 -3 6 6"><circle r="2.3" fill="#fff" stroke="${INK}" stroke-width=".5"/><text y=".9" text-anchor="middle" font-size="2.6" font-weight="700">9</text></svg>hub · drones</span></div>`;
-  renderBoard();
+    <div class="p-head"><h2>City plan</h2><span class="small">${run && !run.done ? `stage ${s} · ${STAGE_NAME[s]}` : 'preview · stage 3'}</span></div>
+    <svg id="l10-plansvg" class="plan-svg edit mini" viewBox="${-EXT} ${-EXT} ${EXT * 2} ${EXT * 2}" role="img" aria-label="Density plan of the city: drag a centre to move it, drag its ring to change its reach">${lotsSVG(lots)}${centres}</svg>
+    <div class="p-row"><span class="lbl">Density centres</span><span class="step"><button type="button" class="rnd" data-pc="-1" aria-label="Remove the selected centre" ${plan.centres.length <= 1 ? 'disabled' : ''}>−</button><b>${plan.centres.length}</b><button type="button" class="rnd on" data-pc="1" aria-label="Add a centre" ${plan.centres.length >= 4 ? 'disabled' : ''}>+</button></span></div>
+    <div class="p-box">
+      <div class="p-row"><span class="lbl red">${c ? `Centre ${selC + 1}` : '—'}</span><span class="step sm"><span class="small">density</span><button type="button" class="rnd" data-pd="-1" aria-label="Lower density">−</button><b class="far">FAR ${c?.peak ?? '—'}</b><button type="button" class="rnd" data-pd="1" aria-label="Raise density">+</button></span></div>
+      <div class="meter" aria-hidden="true">${Array.from({ length: 10 }, (_, k) => `<i class="${k < (c?.peak ?? 0) ? 'on' : ''}"></i>`).join('')}</div>
+      <div class="chips" role="group" aria-label="Layout">${Object.keys(TEMPLATES).map((k) => `<button type="button" data-tpl="${k}" aria-pressed="${k === layout}">${LAYOUT_NAME[k] ?? esc(TEMPLATES[k].label)}</button>`).join('')}</div>
+    </div>
+    <div class="p-legend"><span><i style="background:${KIND_FILL.house};border:1px solid #C9C5BC"></i>houses</span><span><i style="background:${KIND_FILL.mid}"></i>3–6 fl.</span><span><i style="background:${KIND_FILL.tower}"></i>towers</span><span><i style="background:${KIND_FILL.park}"></i>park</span></div>`;
 }
 let drag = null;
 const svgPt = (svg, e) => { const r = svg.getBoundingClientRect(); return { x: -EXT + (e.clientX - r.left) / r.width * EXT * 2, z: -EXT + (e.clientY - r.top) / r.height * EXT * 2 }; };
 $('l10-plan').addEventListener('pointerdown', (e) => {
   const svg = e.target.closest('#l10-plansvg'); if (!svg) return;
-  const t = e.target, p = svgPt(svg, e);
+  const t = e.target;
   if (t.dataset.c != null) { selC = +t.dataset.c; drag = { k: selC, mode: 'move' }; }
-  else if (t.dataset.h != null || t.dataset.ring != null) { selC = +(t.dataset.h ?? t.dataset.ring); drag = { k: selC, mode: 'size' }; }
-  else if (plan.centres.length < 4) { plan.centres.push({ x: Math.round(p.x), z: Math.round(p.z), r: 30, peak: 6 }); selC = plan.centres.length - 1; drag = { k: selC, mode: 'move' }; }
-  else selC = -1;
-  svg.setPointerCapture?.(e.pointerId); planChanged(false);
+  else if (t.dataset.ring != null) { selC = +t.dataset.ring; drag = { k: selC, mode: 'size' }; }
+  else return;
+  e.preventDefault(); svg.setPointerCapture?.(e.pointerId); renderPlan();
 });
-$('l10-plan').addEventListener('pointermove', (e) => {
+window.addEventListener('pointermove', (e) => {
   if (!drag) return; const svg = $('l10-plansvg'); if (!svg) return;
   const p = svgPt(svg, e), c = plan.centres[drag.k]; if (!c) return;
   if (drag.mode === 'move') { c.x = Math.round(Math.max(-60, Math.min(60, p.x))); c.z = Math.round(Math.max(-60, Math.min(60, p.z))); }
   else c.r = Math.round(Math.max(10, Math.min(80, Math.hypot(p.x - c.x, p.z - c.z))));
-  planChanged(false);
+  drag.moved = true; renderPlan();
 });
-window.addEventListener('pointerup', () => { if (drag) { drag = null; planChanged(true); } });
-$('l10-plan').addEventListener('input', (e) => { if (e.target.id === 'l10-peak' && plan.centres[selC]) { plan.centres[selC].peak = +e.target.value; planChanged(true); } });
+window.addEventListener('pointerup', () => { if (drag) { const moved = drag.moved; drag = null; if (moved) planChanged(); } });
 $('l10-plan').addEventListener('click', (e) => {
-  const pv = e.target.closest('[data-prev]'); if (pv) { previewStage = +pv.dataset.prev; planChanged(true); return; }
-  const tp = e.target.closest('[data-tpl]'); if (tp) { plan.centres = TEMPLATES[tp.dataset.tpl].centres.map((c) => ({ ...c })); selC = 0; planChanged(true); return; }
-  if (e.target.closest('[data-del]') && plan.centres[selC]) { plan.centres.splice(selC, 1); selC = Math.min(selC, plan.centres.length - 1); planChanged(true); }
+  const pc = e.target.closest('[data-pc]');
+  if (pc) {
+    if (+pc.dataset.pc > 0 && plan.centres.length < 4) { const sp = SPOTS.find((q) => plan.centres.every((c) => Math.hypot(c.x - q.x, c.z - q.z) > 34)) ?? SPOTS[plan.centres.length]; plan.centres.push({ ...sp, r: 26, peak: 6 }); selC = plan.centres.length - 1; }
+    else if (+pc.dataset.pc < 0 && plan.centres.length > 1) { plan.centres.splice(selC, 1); selC = Math.min(selC, plan.centres.length - 1); }
+    planChanged(); return;
+  }
+  const pd = e.target.closest('[data-pd]'); if (pd && plan.centres[selC]) { const c = plan.centres[selC]; c.peak = Math.max(1, Math.min(10, c.peak + +pd.dataset.pd)); planChanged(); return; }
+  const tp = e.target.closest('[data-tpl]'); if (tp) { plan.centres = TEMPLATES[tp.dataset.tpl].centres.map((c) => ({ ...c })); selC = 0; planChanged(); }
 });
-/** a plan edit: redraw at once; the 3D city behind follows once the user stops editing */
-function planChanged(settled) {
-  store.set('l10.v3.plan', plan); renderPlan();
-  clearTimeout(previewTimer); if (settled) previewTimer = setTimeout(() => { if (mode === 'plan') showPreview(); }, 350);
+/** a plan or fleet edit: redraw at once; an unfinished run stops (it was a run of the old plan); the 3D city follows a moment later */
+function planChanged() {
+  store.set('l10.v3.plan', plan);
+  if (run && !run.done) { run = null; running = false; toast('Plan changed: press play to run the new plan.'); }
+  if (run?.done) { keepForComparison(); lastRun = run; run = null; scoreOpen = false; renderScore(); }
+  renderPlan(); renderBoard(); renderStatus(); renderSide();
+  clearTimeout(previewTimer); previewTimer = setTimeout(() => { if (!run && mode === 'map') showPreview(); }, 350);
 }
-function showPreview() { stage.clear(); world = null; buildStage(previewStage); }
+function showPreview() { stage.clear(); world = null; buildStage(3); }
 
-// ---------------- right column: fleet + run (Plan) · run progress (Map) ----------------
+// ---------------- right column: run (big play / pause) · fleet ----------------
 function renderBoard() {
   const el = $('l10-board');
-  if (mode === 'plan') {
-    const rows = [1, 2, 3].map((s) => { const lots = buildLots(plan, s), q = generateInfra(lots, { obstacles: approxObstacles(lots), drones: plan.drones }); return { s, hh: q.stats.households, orders: Math.round(q.stats.households * 0.05), t: q.stats.byType, hubs: q.hubs.length }; });
-    el.innerHTML = `<div class="head"><h2>Fleet</h2><span class="small">you are the operator</span></div>
-      <label class="param"><span class="row"><span class="name">Drones</span><span class="val">${plan.drones}</span></span><input type="range" min="3" max="${FLEET_MAX}" step="1" value="${plan.drones}" data-key="drones" aria-label="Number of drones"></label>
-      <div class="param"><span class="row"><span class="name">Agent memory</span><span class="seg" role="group" aria-label="Memory"><button type="button" data-mem="fresh" aria-pressed="${plan.memory === 'fresh'}">Fresh</button><button type="button" data-mem="retained" aria-pressed="${plan.memory !== 'fresh'}">Retained</button></span></span></div>
-      <table class="stab" aria-label="What the plan generates per stage (estimate)"><thead><tr><th>Stage</th><th>Homes</th><th>Orders / 10 min</th><th>Yard · roof · locker</th><th>Hubs</th></tr></thead>
-        <tbody>${rows.map((r) => `<tr><td>${r.s} · ${STAGE_NAME[r.s]}</td><td>${r.hh}</td><td>${r.orders}</td><td>${r.t.private} · ${r.t.rooftop} · ${r.t.locker}</td><td>${r.hubs}</td></tr>`).join('')}</tbody></table>
-      <span class="small">Each stage runs a ${SHIFT_MIN}-minute shift (simulation time).</span>
-      <div class="runbtns"><button type="button" class="black" data-act="watch">▶ Watch the 3 stages</button><button type="button" class="pill" data-act="instant">Results now</button></div>
-      <div class="foot"><label class="seed">Seed <input type="number" data-key="seed" value="${plan.seed}" min="1" max="99999" aria-label="Seed"></label></div>`;
-    return;
-  }
-  if (!run) { el.innerHTML = '<div class="head"><h2>No run yet</h2></div><button type="button" class="black" data-act="toplan">Plan the city</button>'; return; }
-  const S = world?.state, cur = run.cur, frac = S ? Math.min(1, S.t / (SHIFT_MIN * 60)) : 1;
-  el.innerHTML = `<div class="head"><h2>Stage ${cur} · ${STAGE_NAME[cur]}</h2><span class="small">${run.done ? 'all stages done' : S?.done ? 'shift over' : `${fmtT(S?.t ?? 0)} / ${fmtT(SHIFT_MIN * 60)}`}</span></div>
-    <div class="prog"><i style="width:${(frac * 100).toFixed(1)}%"></i></div>
-    <div class="stages">${[1, 2, 3].map((s) => `<span class="${s === cur ? 'on' : run.stages[s]?.card ? 'done' : ''}">${s} · ${STAGE_NAME[s]}</span>`).join('')}</div>
-    <div class="ctrl"><button type="button" class="black" data-act="pause">${running ? 'Pause' : 'Play'}</button><span class="seg" role="group" aria-label="Speed">${SPEEDS.map((v, i) => `<button type="button" data-speed="${i}" aria-pressed="${i === speedIx}">${v}×</button>`).join('')}</span></div>
-    <div class="runbtns"><button type="button" class="pill" data-act="skip">Results now</button><button type="button" class="pill" data-act="toplan">Back to plan</button></div>`;
+  const S = world?.state, live = run && !run.done, cur = live ? Math.min(3, Math.ceil(run.cur)) : run?.done ? 3 : 1, frac = live && S ? Math.min(1, S.t / (SHIFT_MIN * 60)) : run?.done ? 1 : 0;
+  const playing = live && running;
+  const hint = !run ? 'press play to run the three stages' : run.done ? 'all three stages done · play to run again' : !running ? `paused · ${fmtT(S?.t ?? 0)} of ${fmtT(SHIFT_MIN * 60)}` : S?.done ? 'next stage…' : `running · ${fmtT(S?.t ?? 0)} of ${fmtT(SHIFT_MIN * 60)}`;
+  el.innerHTML = `<section class="run">
+      <div class="play-row"><button type="button" class="play" data-act="play" aria-label="${playing ? 'Pause' : 'Play'}">${playing ? '<svg width="22" height="22" viewBox="0 0 22 22" aria-hidden="true"><rect x="4" y="3" width="5" height="16" rx="1.5" fill="#fff"/><rect x="13" y="3" width="5" height="16" rx="1.5" fill="#fff"/></svg>' : '<svg width="24" height="24" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4l13 8-13 8z" fill="#fff"/></svg>'}</button>
+        <div class="play-txt"><b>Stage ${cur} · ${STAGE_NAME[cur]}</b><span class="small">${hint}</span><div class="prog"><i style="width:${(frac * 100).toFixed(1)}%"></i></div></div></div>
+      <div class="stages">${[1, 2, 3].map((s) => `<span class="${live && s === cur ? 'on' : run?.stages[s]?.card ? 'done' : ''}">${s} · ${STAGE_NAME[s]}</span>`).join('')}</div>
+      <div class="p-row"><span class="lbl">Speed</span><span class="seg" role="group" aria-label="Speed">${SPEEDS.map((v, i) => `<button type="button" data-speed="${i}" aria-pressed="${i === speedIx}">${v}×</button>`).join('')}</span></div>
+      <button type="button" class="pill wide" data-act="skip">${run?.done ? 'Open the report' : 'Skip to results'}</button>
+    </section>
+    <section class="fleet">
+      <div class="head"><h2>Fleet</h2><span class="small">you are the operator</span></div>
+      <div class="p-row"><span class="lbl">Drones</span><span class="step lg"><button type="button" class="rnd" data-dr="-1" aria-label="One drone fewer" ${plan.drones <= 3 ? 'disabled' : ''}>−</button><b>${plan.drones}</b><button type="button" class="rnd on" data-dr="1" aria-label="One drone more" ${plan.drones >= FLEET_MAX ? 'disabled' : ''}>+</button></span></div>
+      <div class="dots" aria-hidden="true">${Array.from({ length: FLEET_MAX }, (_, k) => `<i class="${k < plan.drones ? 'on' : ''}"></i>`).join('')}</div>
+      <div class="p-row"><span class="lbl">Agent memory</span><button type="button" class="toggle" data-act="mem" aria-pressed="${plan.memory !== 'fresh'}">${plan.memory === 'fresh' ? 'Fresh' : 'Retained'}</button></div>
+    </section>`;
 }
-$('l10-board').addEventListener('input', (e) => {
-  const k = e.target.dataset.key; if (!k) return;
-  if (k === 'drones') { plan.drones = +e.target.value; e.target.closest('.param').querySelector('.val').textContent = plan.drones; store.set('l10.v3.plan', plan); clearTimeout(previewTimer); previewTimer = setTimeout(() => renderPlan(), 120); }
-});
-$('l10-board').addEventListener('change', (e) => { if (e.target.dataset.key === 'seed') { plan.seed = Math.max(1, Math.floor(+e.target.value || 1)); store.set('l10.v3.plan', plan); planChanged(true); } });
 $('l10-board').addEventListener('click', (e) => {
-  const mm = e.target.closest('[data-mem]'); if (mm) { plan.memory = mm.dataset.mem; store.set('l10.v3.plan', plan); renderBoard(); return; }
   const sp = e.target.closest('[data-speed]'); if (sp) { speedIx = +sp.dataset.speed; renderBoard(); return; }
+  const dr = e.target.closest('[data-dr]'); if (dr) { plan.drones = Math.max(3, Math.min(FLEET_MAX, plan.drones + +dr.dataset.dr)); planChanged(); return; }
   const a = e.target.closest('[data-act]')?.dataset.act; if (!a) return;
-  if (a === 'watch') startRun('watch');
-  if (a === 'instant') startRun('instant');
-  if (a === 'pause') { running = !running; renderBoard(); }
-  if (a === 'skip') finishInstantly();
-  if (a === 'toplan') setMode('plan');
+  if (a === 'play') { if (!run || run.done) startRun('watch'); else { running = !running; renderBoard(); } }
+  if (a === 'skip') { if (run?.done) { scoreOpen = true; renderScore(); } else if (run) finishInstantly(); else startRun('instant'); }
+  if (a === 'mem') { plan.memory = plan.memory === 'fresh' ? 'retained' : 'fresh'; planChanged(); }
 });
 
 // ---------------- running the three stages ----------------
@@ -208,33 +214,32 @@ function startRun(kind) {
   if (run?.done) keepForComparison();
   if (plan.memory === 'fresh') for (const k of Object.keys(memory)) delete memory[k];
   run = { kind, cur: 1, stages: {}, done: false, plan: JSON.parse(JSON.stringify(plan)) };
-  scoreOpen = false; renderScore();
+  scoreOpen = false; renderScore(); if (mode !== 'map') setMode('map');
   if (kind === 'instant') { toast('Running the three stages…'); setTimeout(() => finishInstantly(), 40); return; }
-  startStage(1); setMode('map'); running = true;
+  running = true; startStage(1);
 }
 function startStage(s) {
-  run.cur = s; stage.clear(); const b = buildStage(s); world = makeWorld(b); run.stages[s] = { built: b, world, card: null };
+  run.cur = s; stage.clear(); const b = buildStage(s, run.plan); world = makeWorld(b); run.stages[s] = { built: b, world, card: null };
   logSig = ''; toast(`Stage ${s} · ${STAGE_NAME[s]}: ${b.infra.stats.households} homes, ${world.state.drones.length} drones`);
-  renderBoard(); renderSide(); renderStatus();
+  renderPlan(); renderBoard(); renderSide(); renderStatus();
 }
 function endStage() {
   const st = run.stages[run.cur]; st.card = world.scorecard();
-  if (run.cur < 3) { const next = run.cur + 1; setTimeout(() => { if (run && !run.done && run.cur === next - 1) startStage(next); }, 900); run.cur = next - 0.5; }
+  if (run.cur < 3) { const next = run.cur + 1, r = run; setTimeout(() => { if (run === r && !run.done && run.cur === next - 0.5) startStage(next); }, 900); run.cur = next - 0.5; }
   else completeRun();
 }
 function finishInstantly() {
   if (!run) return;
   for (const s of [1, 2, 3]) {
     let st = run.stages[s];
-    if (!st) { const b = buildStage(s); st = run.stages[s] = { built: b, world: makeWorld(b), card: null }; }
+    if (!st) { const b = buildStage(s, run.plan); st = run.stages[s] = { built: b, world: makeWorld(b), card: null }; }
     if (!st.card) { st.world.run(SHIFT_MIN * 60 + 0.5); st.card = st.world.scorecard(); }
   }
-  run.cur = 3; buildStage(3); stage.clear(); world = run.stages[3].world; completeRun();
+  run.cur = 3; stage.clear(); useBuilt(run.stages[3].built); world = run.stages[3].world; completeRun();
 }
 function completeRun() {
-  run.done = true; run.cur = 3; store.set('l10.v3.memory', memory);
-  scoreOpen = true; renderScore(); renderBoard(); renderStatus(); memStage = 3;
-  if (mode === 'plan') setMode('map');
+  run.done = true; run.cur = 3; running = false; store.set('l10.v3.memory', memory);
+  scoreOpen = true; renderScore(); renderPlan(); renderBoard(); renderStatus(); memStage = 3;
   toast('All three stages done: here is the report.');
 }
 function keepForComparison() {
@@ -246,7 +251,7 @@ function keepForComparison() {
 // ---------------- Map: live log, status, overlay ----------------
 const LOG_CODES = new Set(['EVENT', 'ADAPT', 'RULE', 'ABORT', 'DELIVERED', 'PARADE', 'SEPARATION']);
 function renderSide() {
-  const el = $('l10-side'); if (!world) { el.innerHTML = ''; return; }
+  const el = $('l10-side'); if (!world) { logSig = ''; el.innerHTML = '<h2>What the drones did</h2><p class="small">Press play: the drones start flying and every rule they use shows up here.</p>'; return; }
   const S = world.state, items = S.log.filter((e) => LOG_CODES.has(e.code)).slice(-40).reverse();
   const sig = `${items.length}:${items[0]?.t}`; if (sig === logSig) return; logSig = sig;
   const evType = (e) => (e.eventId ? S.events.find((x) => x.id === e.eventId)?.type : null);
@@ -254,7 +259,7 @@ function renderSide() {
     <div class="log">${items.length ? items.map((e) => { const t = evType(e); return `<button type="button" class="le" data-drone="${e.drone ?? ''}"><span class="t">${e.time}</span>${t ? evIcon(t, 18) : `<span class="evi" style="background:${e.code === 'DELIVERED' ? INK : LIGHT};width:18px;height:18px"></span>`}<span><b>${esc(e.drone ?? '')}</b> ${esc(e.text)}</span></button>`; }).join('') : '<p class="small">Nothing yet. The first drones are leaving the hub.</p>'}</div>`;
 }
 function renderStatus() {
-  if (!world) { $('l10-status').innerHTML = ''; return; }
+  $('l10-status').hidden = !world; if (!world) return;
   const S = world.state, c = world.scorecard();
   $('l10-status').innerHTML = `<span>Stage <b>${run ? Math.ceil(run.cur) : '—'}</b><i>/ 3</i></span><span>Shift <b>${fmtT(S.t)}</b><i>/ ${fmtT(SHIFT_MIN * 60)}</i></span><span>Homes <b>${c.households}</b></span><span>Orders <b>${c.received}</b></span>
     <span>In residents' hands <b>${c.handedN}</b></span><span>In flight <b>${S.drones.filter((d) => d.order).length}</b>/${S.drones.length}</span><span>Events <b>${c.eventsTotal}</b></span><span><a href="#" data-score="1">Report</a></span>`;
@@ -275,28 +280,29 @@ function drawMap() {
 }
 
 // ---------------- Memory: the stage on the plan (left) + a zoomed replay (right) ----------------
+const R = () => (run && Object.keys(run.stages).length ? run : lastRun);
 function renderMemory() {
   const el = $('l10-memory');
-  if (!run) { el.innerHTML = '<div class="p-head"><div><h2>Memory</h2><p>Run the plan first. Each stage is recorded here: the city, where the drones flew and every event, with a replay.</p></div></div>'; return; }
-  const avail = [1, 2, 3].filter((s) => run.stages[s]); if (!avail.includes(memStage)) memStage = avail.at(-1);
-  const st = run.stages[memStage], S = st.world.state, b = st.built;
+  if (!R()) { el.innerHTML = '<div class="p-head"><div><h2>Memory</h2><p>Run the plan first. Each stage is recorded here: the city, where the drones flew and every event, with a replay.</p></div></div>'; return; }
+  const avail = [1, 2, 3].filter((s) => R().stages[s]); if (!avail.includes(memStage)) memStage = avail.at(-1);
+  const st = R().stages[memStage], S = st.world.state, b = st.built;
   const counts = Object.fromEntries(EVENT_TYPES.map((t) => [t, S.events.filter((e) => e.type === t).length]));
   el.innerHTML = `<div class="p-head"><div><h2>Memory · stage ${memStage}</h2><p>${b.infra.stats.households} homes · ${S.orders.length} orders · ${S.drones.length} drones · ${fmtT(S.t)} recorded. Click an event, a drop point or a drone to replay it on the right.</p></div>
-      <span class="seg" role="group" aria-label="Stage">${[1, 2, 3].map((s) => `<button type="button" data-mstage="${s}" aria-pressed="${s === memStage}" ${run.stages[s] ? '' : 'disabled'}>${s} · ${STAGE_NAME[s]}</button>`).join('')}</span></div>
+      <span class="seg" role="group" aria-label="Stage">${[1, 2, 3].map((s) => `<button type="button" data-mstage="${s}" aria-pressed="${s === memStage}" ${R().stages[s] ? '' : 'disabled'}>${s} · ${STAGE_NAME[s]}</button>`).join('')}</span></div>
     <svg class="plan-svg" id="l10-memsvg" viewBox="${-EXT} ${-EXT} ${EXT * 2} ${EXT * 2}" role="img" aria-label="Stage ${memStage} on the plan: drop points, routes and events">${lotsSVG(b.lots)}${tracksSVG(S)}${infraSVG(b.infra, { click: true })}${clustersSVG(S, { click: true })}
       ${S.drones.map((d) => `<g class="clk" data-drone="${d.id}"><circle cx="${d.x.toFixed(1)}" cy="${d.z.toFixed(1)}" r="1.5" fill="#fff" stroke="${INK}" stroke-width=".5"/><text x="${d.x.toFixed(1)}" y="${(d.z - 2).toFixed(1)}" text-anchor="middle" font-size="2" fill="${INK}">${d.id.slice(2)}</text></g>`).join('')}</svg>
     <div class="m-events">${EVENT_TYPES.filter((t) => counts[t]).map((t) => `<span>${evIcon(t, 18)}${esc(TITLE[t])} ×${counts[t]}</span>`).join('') || '<span class="small" style="border:0">No events in this stage.</span>'}</div>`;
 }
 $('l10-memory').addEventListener('click', (e) => {
   const ms = e.target.closest('[data-mstage]'); if (ms) { memStage = +ms.dataset.mstage; replay = null; renderMemory(); clearReplayView(); return; }
-  const ev = e.target.closest('[data-ev]'); if (ev) { const S = run.stages[memStage].world.state, x = S.events.find((q) => q.id === ev.dataset.ev); if (x) startReplay(memStage, x.drone, x.opened - 6, `${TITLE[x.type]} · ${x.drone}`); return; }
-  const pt = e.target.closest('[data-pt]'); if (pt) { const S = run.stages[memStage].world.state, o = S.orders.filter((q) => q.addr.point.id === pt.dataset.pt && q.tDone != null).at(-1); if (o) startReplay(memStage, o.drone, o.tDone - 25, `${o.addr.name} · order #${o.id}`); else toast('Nothing was delivered here in this stage.'); return; }
-  const dr = e.target.closest('[data-drone]'); if (dr) { const S = run.stages[memStage].world.state, d = S.drones.find((q) => q.id === dr.dataset.drone), last = d.log.filter((q) => q.code === 'DEPART').at(-1); startReplay(memStage, d.id, (last?.t ?? S.t - 40) - 2, `${d.id} · its last trip`); }
+  const ev = e.target.closest('[data-ev]'); if (ev) { const S = R().stages[memStage].world.state, x = S.events.find((q) => q.id === ev.dataset.ev); if (x) startReplay(memStage, x.drone, x.opened - 6, `${TITLE[x.type]} · ${x.drone}`); return; }
+  const pt = e.target.closest('[data-pt]'); if (pt) { const S = R().stages[memStage].world.state, o = S.orders.filter((q) => q.addr.point.id === pt.dataset.pt && q.tDone != null).at(-1); if (o) startReplay(memStage, o.drone, o.tDone - 25, `${o.addr.name} · order #${o.id}`); else toast('Nothing was delivered here in this stage.'); return; }
+  const dr = e.target.closest('[data-drone]'); if (dr) { const S = R().stages[memStage].world.state, d = S.drones.find((q) => q.id === dr.dataset.drone), last = d.log.filter((q) => q.code === 'DEPART').at(-1); startReplay(memStage, d.id, (last?.t ?? S.t - 40) - 2, `${d.id} · its last trip`); }
 });
 /** replays are re-simulated: the world is deterministic, so the same stage re-run to a moment shows exactly what happened */
 function startReplay(s, droneId, t0, label) {
   if (replay?.world) stage.clear();
-  const b = buildStage(s); const w = makeWorld(b); w.run(Math.max(0, t0));
+  const b = useBuilt(R().stages[s].built); const w = makeWorld(b, R().plan); w.run(Math.max(0, t0));
   stage.clear(); replay = { s, world: w, droneId, t0: Math.max(0, t0), tEnd: Math.max(0, t0) + 40, label }; sizeBig();
   $('l10-empty').hidden = true;
 }
@@ -370,7 +376,7 @@ function renderScore() {
 $('l10-score').addEventListener('click', (e) => {
   const a = e.target.closest('[data-sc]')?.dataset.sc; if (!a) return;
   scoreOpen = false; renderScore();
-  if (a === 'plan') setMode('plan'); if (a === 'memory') setMode('memory');
+  if (a === 'memory') setMode('memory');
 });
 
 // ---------------- modes ----------------
@@ -378,8 +384,12 @@ function setMode(m) {
   mode = m; document.body.dataset.mode = m; if (scoreOpen && m !== 'map') { scoreOpen = false; renderScore(); }
   document.querySelectorAll('#l10-switch button').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.mode === m)));
   window.__l10.drawMain = m !== 'memory';
-  if (m === 'plan') { renderPlan(); clearTimeout(previewTimer); previewTimer = setTimeout(showPreview, 60); }
-  if (m === 'map') { replay = null; if (run) { const want = Math.min(3, Math.ceil(run.cur)); if (run.stages[want] && built?.stage !== want) { stage.clear(); buildStage(want); } world = run.stages[want]?.world ?? world; } stage.clear(); }
+  if (m === 'map') {
+    replay = null; stage.clear();
+    if (run) { const want = Math.min(3, Math.max(1, Math.floor(run.cur))); if (run.stages[want]) { useBuilt(run.stages[want].built); world = run.stages[want].world; } }
+    else { clearTimeout(previewTimer); previewTimer = setTimeout(() => { if (!run && mode === 'map') showPreview(); }, 60); }
+    renderPlan();
+  }
   if (m === 'memory') { stage.clear(); renderMemory(); clearReplayView(); sizeBig(); }
   logSig = ''; renderBoard(); renderSide(); renderStatus();
 }
@@ -400,18 +410,18 @@ function frame(dt) {
     return;
   }
   if (!world) { fx.style.display = 'none'; return; }
-  if (mode === 'map' && run && !run.done && running && !world.state.done) { let left = dt * SPEEDS[speedIx]; while (left > 1e-6 && !world.state.done) { const s = Math.min(0.1, left); world.step(s); left -= s; } if (world.state.done) endStage(); }
+  if (mode === 'map' && run && !run.done && run.cur % 1 === 0 && running && !world.state.done) { let left = dt * SPEEDS[speedIx]; while (left > 1e-6 && !world.state.done) { const s = Math.min(0.1, left); world.step(s); left -= s; } if (world.state.done) endStage(); }
   stage.sync(world, null);
   stage.syncTrails(world, mode === 'map' && showTrails);
   if (pr?.paradeVisual && pr.engine?.paradeAtTime) pr.paradeVisual.update(pr.engine.paradeAtTime(world.state.t), world.state.t);
   fx.style.display = mode === 'map' ? 'block' : 'none';
   if (mode === 'map') drawMap();
   uiClock += dt; memClock += dt;
-  if (uiClock > 0.3) { uiClock = 0; renderStatus(); if (mode === 'map') { renderSide(); renderBoard(); } }
+  if (uiClock > 0.3) { uiClock = 0; renderStatus(); if (mode === 'map') { renderSide(); if (run && !run.done) renderBoard(); } }
   if (memClock > 5) { memClock = 0; store.set('l10.v3.memory', memory); }
 }
 
 window.__l10 = { drawMain: true, frame, get world() { return world; }, get run() { return run; }, get plan() { return plan; }, setMode, get mode() { return mode; },
-  startRun, finishInstantly, setPlan: (p) => { plan = { ...plan, ...p }; store.set('l10.v3.plan', plan); if (mode === 'plan') renderPlan(); }, openScore: () => { scoreOpen = true; renderScore(); },
+  startRun, finishInstantly, setPlan: (p) => { plan = { ...plan, ...p }; planChanged(); }, openScore: () => { scoreOpen = true; renderScore(); },
   advance: (sec) => { for (let t = 0; t < sec && world && !world.state.done; t += 0.1) world.step(0.1); if (world?.state.done && run && !run.done) endStage(); }, get replay() { return replay; }, startReplay, setSpeed: (i) => { speedIx = i; } };
-setMode('plan');
+setMode('map');
