@@ -101,6 +101,19 @@ export function approxObstacles(lots) {
 // ------------------------------------------------------------------------------------------------ infrastructure rules
 const inBox = (o, x, z, m = 0) => x > o.x0 - m && x < o.x1 + m && z > o.z0 - m && z < o.z1 + m;
 /** walking distance between two points along the street grid (Manhattan, with the step out to the street) */
+/** the walk a resident actually makes: along a pavement lane 1.7 u off the road centre lines, then straight in to the spot
+ *  (the same route the walkers in world.js take, so the 200 m rule and the measured walks agree) */
+export const LANE = 1.7;
+const nearestOf = (arr, v) => arr.reduce((b, r) => (Math.abs(r - v) < Math.abs(b - v) ? r : b), arr[0] ?? 0);
+export function sidewalkPath(from, a, roadsX = ROADS, roadsZ = ROADS) {
+  const g = { x: a.x, z: nearestOf(roadsZ.filter((r) => r > a.z), a.z + 2.9) - LANE }, pts = [];
+  const rx = nearestOf(roadsX, from.x), rz = nearestOf(roadsZ, from.z);
+  if (Math.abs(from.x - rx) < Math.abs(from.z - rz)) { const lx = rx + Math.sign(from.x - rx || 1) * LANE; pts.push({ x: lx, z: from.z }, { x: lx, z: g.z }); }
+  else { const lz = rz + Math.sign(from.z - rz || 1) * LANE; pts.push({ x: from.x, z: lz }); if (Math.abs(lz - g.z) > 0.05) { const vx = nearestOf(roadsX, a.x), lx = vx + Math.sign(from.x - vx || 1) * LANE; pts.push({ x: lx, z: lz }, { x: lx, z: g.z }); } }
+  pts.push(g, { x: a.x, z: a.z });
+  return pts.filter((p, i) => (i === 0 ? Math.hypot(p.x - from.x, p.z - from.z) > 0.02 : Math.hypot(p.x - pts[i - 1].x, p.z - pts[i - 1].z) > 0.02));
+}
+export function sidewalkU(from, a) { if (Math.abs(from.x - a.x) < 0.5 && Math.abs(from.z - a.z) < 0.5) return 0; let L = 0, q = from; for (const p of sidewalkPath(from, a)) { L += Math.hypot(p.x - q.x, p.z - q.z); q = p; } return L; }
 export const walkU = (a, b) => (Math.abs(a.x - b.x) < 0.5 && Math.abs(a.z - b.z) < 0.5 ? 0 : Math.abs(a.x - b.x) + Math.abs(a.z - b.z));
 const PARADE = [[-24, -40], [8, -40], [8, -8], [40, -8], [40, 24], [-24, 24], [-24, -40]];
 function paradeDist(p) {
@@ -156,7 +169,7 @@ export function generateInfra(lots, { obstacles = [], low = [], drones = 9 } = {
     let best = null;
     for (const c of cand) {
       const ck = `${c.x},${c.z}`; if (used.has(ck)) continue;
-      let hh = 0; const list = need().map((l) => ({ l, w: walkU(front(l), c) })).filter((q) => q.w <= WALK_MAX_U).sort((a, b) => a.w - b.w);
+      let hh = 0; const list = need().map((l) => ({ l, w: sidewalkU(front(l), c) })).filter((q) => q.w <= WALK_MAX_U).sort((a, b) => a.w - b.w);
       const take = []; for (const q of list) { if (hh + q.l.households > LOCKER_CAP_HH && take.length) continue; take.push(q); hh += q.l.households; }
       if (!take.length) continue;
       const windows = obstacles.some((o) => inBox(o, c.x, c.z, 2.2)) ? 0.85 : 1, busy = paradeDist(c) < 4 ? 0.8 : 1, park = c.park ? 1.08 : 1;
@@ -172,7 +185,7 @@ export function generateInfra(lots, { obstacles = [], low = [], drones = 9 } = {
   const lockers = points.filter((p) => p.type === 'locker');
   for (const l of need()) {
     let pool = lockers.length ? lockers : cand.slice(0, 1).map((c) => { const p = { id: 'L-1', type: 'locker', x: c.x, z: c.z, y: 0, lot: c.lot, serves: [], households: 0 }; points.push(p); lockers.push(p); return p; });
-    const p = pool.map((q) => ({ q, w: walkU(front(l), q) })).sort((a, b) => a.w - b.w)[0];
+    const p = pool.map((q) => ({ q, w: sidewalkU(front(l), q) })).sort((a, b) => a.w - b.w)[0];
     if (!p) continue;
     p.q.serves.push(l.key); p.q.households += l.households; assign[l.key] = p.q.id; walk[l.key] = p.w;
   }

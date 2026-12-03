@@ -10,7 +10,7 @@
 import { SCALE_M, HUB } from './scenes.js';
 import { CONST, levelRank, LEVEL_TEXT } from './sim.js';
 import { PARADE_ROUTE, PARADE, balloonAt } from '../parade-environment.js';
-import { buildLots, approxObstacles, generateInfra, DEFAULT_PLAN, PAD_DZ as PLAN_PAD_DZ, blockId } from './plan.js?v=33';
+import { buildLots, approxObstacles, generateInfra, DEFAULT_PLAN, PAD_DZ as PLAN_PAD_DZ, blockId, sidewalkPath } from './plan.js?v=34';
 
 const { SLAB, CRUISE, HOVER, DETECT_U } = CONST;
 export { LEVEL_TEXT };
@@ -130,19 +130,7 @@ export function createWorld(input = {}, { obstacles = null, low = [], roads = nu
   const ROADS_X = uniq(roads ?? tiles.flatMap((t) => [t.cx - 8, t.cx + 8])), ROADS_Z = uniq(roads ?? tiles.flatMap((t) => [t.cz - 8, t.cz + 8]));
   const nearest = (arr, v) => arr.reduce((b, r) => (Math.abs(r - v) < Math.abs(b - v) ? r : b), arr[0] ?? 0);
   const laneFront = (a) => ({ x: a.x, z: nearest(ROADS_Z.filter((r) => r > a.z), a.z + 2.9) - LANE });   // the pavement lane in front of a pad
-  function walkPath(from, a) {
-    const g = laneFront(a), pts = [];
-    const rx = nearest(ROADS_X, from.x), rz = nearest(ROADS_Z, from.z);
-    if (Math.abs(from.x - rx) < Math.abs(from.z - rz)) {               // nearer a north–south road: step onto it, walk to the goal's row
-      const lx = rx + Math.sign(from.x - rx || 1) * LANE;
-      pts.push({ x: lx, z: from.z }, { x: lx, z: g.z });
-    } else {                                                            // nearer an east–west road: step onto it, go to a north–south road near the goal
-      const lz = rz + Math.sign(from.z - rz || 1) * LANE; pts.push({ x: from.x, z: lz });
-      if (Math.abs(lz - g.z) > 0.05) { const vx = nearest(ROADS_X, a.x), lx = vx + Math.sign(from.x - vx || 1) * LANE; pts.push({ x: lx, z: lz }, { x: lx, z: g.z }); }
-    }
-    pts.push(g, { x: a.x, z: a.z });
-    return pts.filter((p, i) => i === 0 ? Math.hypot(p.x - from.x, p.z - from.z) > 0.02 : Math.hypot(p.x - pts[i - 1].x, p.z - pts[i - 1].z) > 0.02);
-  }
+  const walkPath = (from, a) => sidewalkPath(from, a, ROADS_X, ROADS_Z);
   const houseAddrs = addresses.filter((a) => a.type === 'private'), houseHH = houseAddrs.reduce((s, a) => s + a.households, 0);
   P.pedestrians = clamp(Math.round(totalHH / 60) + 2, 2, 16);          // people on the street follow the households
   P.dogs = houseAddrs.length ? clamp(Math.round(houseHH / 5), 1, 8) : 0; // dogs live in houses with yards
@@ -150,7 +138,10 @@ export function createWorld(input = {}, { obstacles = null, low = [], roads = nu
   const peds = Array.from({ length: P.pedestrians }, (_, k) => { const a = pickAddr(Rped, (x) => 0.4 + x.ctx.paradeNear + 0.6 * x.ctx.tallShare), f = laneFront(a), off = (Rped() - 0.5) * 6; return { id: `P${k + 1}`, kind: 'person', x: f.x + off, z: f.z, goal: a, path: null, wait: Rped() * 4, phase: Rped() * 6, heading: 0, speed: 0.7 + Rped() * 0.3 }; });
   const dogYard = (a) => a.backup ?? { x: a.x, z: a.z - 1.6 };            // a dog lives in the yard next to the drop spot
   const dogs = Array.from({ length: P.dogs }, (_, k) => { const a = houseAddrs[Math.floor(Rdog() * houseAddrs.length)], y = dogYard(a); return { id: `G${k + 1}`, kind: 'dog', home: a, x: y.x, z: y.z + 0.4, state: 'roam', t0: 0, stay: 0, heading: 0, k, forOrder: null }; });
+  /** the tallest roof under a flock's whole line (its birds spread ±1.6 u around it) */
+  const roofAlong = (f) => { let top = 0; for (let k = -62; k <= 62; k += 0.5) { const x = f.dx * k - f.dz * f.lat, z = f.dz * k + f.dx * f.lat; for (const b of obstacles) if (x > b.x0 - 2.6 && x < b.x1 + 2.6 && z > b.z0 - 2.6 && z < b.z1 + 2.6) top = Math.max(top, (b.y0 ?? 0) + b.h); } return top; };
   const flocks = Array.from({ length: P.flocks }, (_, k) => { const th = Math.floor(Rfl() * 4) * Math.PI / 2 + (Rfl() - 0.5) * 0.5; return { id: `F${k + 1}`, n: 4 + Math.floor(Rfl() * 3), dx: Math.cos(th), dz: Math.sin(th), lat: (Rfl() - 0.5) * 2 * Math.min(44, radiusU * 0.85), off: Rfl() * 120, speed: 2.2 + Rfl() * 0.8, y: SLAB + 9 + Rfl() * 7 }; });
+  for (const f of flocks) f.y = Math.max(f.y, SLAB + roofAlong(f) + 2.5);   // a flock flies in a straight line, so it crosses over every roof on its line, never through a building
   const flockBirds = (t) => { const out = []; for (const f of flocks) { const s = ((t * f.speed + f.off) % 120) - 60; for (let i = 0; i < f.n; i++) out.push({ id: `${f.id}b${i}`, flock: f.id, x: f.dx * s - f.dz * f.lat + (i % 3 - 1) * 1.6, z: f.dz * s + f.dx * f.lat + (Math.floor(i / 3) - 0.5) * 1.6, y: f.y + Math.sin(t * 5 + i) * 0.15, flap: t * 14 + i }); } return out; };
 
   // ---- environment schedules (fixed by the seed; the board only changes how many / how often)
@@ -315,7 +306,12 @@ export function createWorld(input = {}, { obstacles = null, low = [], roads = nu
     setLevel(d, 'L4', reason); log(d, 'ABORT', `${reason} Returning to hub; the order goes back to the queue.`);
     d.phase = 'return'; d.abortedOrder = true; if (d.event) closeEvent(d.event, 'self', 'closed'); d.held = false; d.heldBy = null; d.hold = false; setLevel(d, 'L4', reason);
   }
-  function switchBackup(d, why, to = backupOf(d.order)) { d.target = to; setLevel(d, 'L3', why); log(d, 'ADAPT', why); d.phase = 'shift'; d.held = false; d.waitT = 0; d.escalated = false; }
+  function switchBackup(d, why, to = backupOf(d.order)) {
+    d.target = to; setLevel(d, 'L3', why); log(d, 'ADAPT', why); d.held = false; d.waitT = 0; d.escalated = false;
+    // a spot right beside: slide over at hover height; anything farther (a locker down the street): climb and fly a planned leg, never through a building
+    if (Math.hypot(to.x - d.x, to.z - d.z) <= 4) d.phase = 'shift';
+    else { d.leg = 'toCustomer'; planLeg(d, { x: to.x, y: Math.max(CRUISE, (to.y ?? 0) + 2.5), z: to.z }); d.phase = 'enter'; }
+  }
   /** the fixed fallback when a drop spot stays blocked: a yard spot → the backup spot in the yard, else the nearest locker; a locker → the
    *  next locker; a roof or nothing nearby → back to the hub (the order is sent again) */
   function fallbackTarget(o, d) {

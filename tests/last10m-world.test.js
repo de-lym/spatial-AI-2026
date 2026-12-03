@@ -2,6 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { buildLots, generateInfra, approxObstacles, farAt, kindOfFar, DEFAULT_PLAN, TEMPLATES, FIXED, WALK_MAX_U, infraDiff, LOTS } from '../last10m/plan.js';
+import { PRESETS, sidewalkU } from '../last10m/plan.js';
 import { createWorld, EVENT_TYPES, TITLE } from '../last10m/world.js';
 
 const cityOf = (plan, stage, drones = 9) => { const lots = buildLots(plan, stage), obstacles = approxObstacles(lots); return { lots, obstacles, ...generateInfra(lots, { obstacles, drones }) }; };
@@ -123,4 +124,36 @@ test('world: a shift ends on time and keeps the timeline the report needs', () =
   assert.equal(w.state.gantt.length, w.state.drones.length); assert.ok(w.state.gantt.every((r) => /^[ifpwhar]+$/.test(r)));
   const c = w.scorecard(); assert.equal(c.deliveredN + c.deliveredAltN + c.abortedN + c.unfinished, c.received);
   assert.ok(['house', 'mid', 'tower'].every((k) => k in c.fair));
+});
+
+// ---- v3.1: the three presets (Low / Mixed / High) ----
+const presetCity = (k) => { const lots = buildLots({ centres: PRESETS[k].centres, seed: 2026, drones: 9 }, 3), obstacles = approxObstacles(lots); return { lots, obstacles, ...generateInfra(lots, { obstacles, drones: 9 }) }; };
+const insideBox = (p, o, m = 0.05) => p.x > o.x0 + m && p.x < o.x1 - m && p.z > o.z0 + m && p.z < o.z1 - m && p.y < (o.y0 ?? 0) + o.h + 0.4 - m;
+
+test('presets: Low is houses only, Mixed has no towers, High is mostly towers', () => {
+  const kinds = (k) => { const n = {}; for (const l of presetCity(k).lots) n[l.kind] = (n[l.kind] ?? 0) + 1; return n; };
+  const lo = kinds('low'), mi = kinds('mixed'), hi = kinds('high');
+  assert.ok(!lo.mid && !lo.tower && lo.house > 30);
+  assert.ok(!mi.tower && mi.mid > mi.house);
+  assert.ok(hi.tower > 30 && !hi.house);
+});
+
+test('presets: pigeons never fly through a building, drones never enter one', () => {
+  for (const k of Object.keys(PRESETS)) {
+    const c = presetCity(k), w = createWorld({ stage: 3, seed: 2026, drones: 9 }, { obstacles: c.obstacles, city: c });
+    for (let t = 0; t < 600; t += 0.5) {
+      for (const b of w.flockBirds(t)) for (const o of c.obstacles) assert.ok(!insideBox(b, o, 0), `${k}: bird ${b.id} inside ${o.id} at ${t}`);
+      w.step(0.5);
+      for (const d of w.state.drones) for (const o of c.obstacles) assert.ok(!insideBox(d, o), `${k}: ${d.id} (${d.phase}) inside ${o.id} at ${w.state.t}`);
+    }
+  }
+});
+
+test('presets: the 200 m locker rule is measured along the same pavement the residents walk', () => {
+  for (const k of ['mixed', 'high']) {
+    const c = presetCity(k), w = createWorld({ stage: 3, seed: 2026, drones: 9 }, { obstacles: c.obstacles, city: c }); w.run(600.5);
+    for (const [key, u] of Object.entries(c.walk)) assert.ok(u <= WALK_MAX_U + 1e-9, `${k}: ${key} plans ${u} u`);
+    for (const o of w.state.orders.filter((q) => q.walkM)) assert.ok(o.walkM <= 205, `${k}: order ${o.id} walked ${o.walkM} m`);
+  }
+  assert.equal(sidewalkU({ x: 0, z: 5 }, { x: 0, z: 5 }), 0);
 });

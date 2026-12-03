@@ -2,9 +2,9 @@
 // its own density and reach, decide the whole city) and fleet operator (how many drones). Fixed rules generate shops, hubs and drop
 // points, and every event is handled by a rule — nobody sits at a console. Each run is one 10-minute shift; the report puts the last
 // three runs side by side. Views: Map (plan left, run + fleet right) · Memory (a run on the plan, with a zoomed replay).
-import { createWorld, TITLE, TIER, EVENT_TYPES } from './world.js?v=13';
-import { createStage } from './stage.js?v=18';
-import { buildLots, generateInfra, approxObstacles, PRESETS, LEVELS, floorsOfPeak, FLEET_MAX, SCALE_M, LOT_HALF } from './plan.js?v=33';
+import { createWorld, TITLE, TIER, EVENT_TYPES } from './world.js?v=14';
+import { createStage } from './stage.js?v=21';
+import { buildLots, generateInfra, approxObstacles, PRESETS, LEVELS, floorsOfPeak, FLEET_MAX, SCALE_M, LOT_HALF } from './plan.js?v=34';
 
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
