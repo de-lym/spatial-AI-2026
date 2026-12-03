@@ -136,7 +136,8 @@ A last-resort **separation guard** keeps drones at least 8 m apart horizontally 
 * **Report**: the last three runs side by side: the city with its drop points and incidents, homes and orders, % in
   residents' hands, order → hands minutes, drop points by type, how far residents walk and how many floors they ride,
   fairness by home type (houses / mid-rises / towers), fleet busy % with a Gantt chart per drone, events by type; ▲ / ▼
-  against the run to the left.
+  against the run to the left. A run of the same plan as an earlier one is labelled *same plan as run N* (with *memory from
+  run N* when memory is retained), so the difference between them reads as what the drones learned.
 * **Memory**: any of those runs on the plan, with flight tracks and events as icons × count; clicking one replays that
   moment (re-simulated, since the world is deterministic), with play / pause and a timeline to drag.
 

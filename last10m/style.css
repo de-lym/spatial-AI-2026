@@ -403,3 +403,4 @@ body[data-mode="memory"] #l10-status { left: 16px; max-width: calc(100% - 32px);
 #l10-timeline .tick { top: 6px; height: 12px; pointer-events: auto; }
 #l10-timeline .dist { max-width: 260px; overflow: hidden; text-overflow: ellipsis; }
 #l10-timeline .rp-play svg { width: 14px; height: 14px; }
+#l10-score .rp3 .ch .same { display: inline-block; margin-top: 4px; font-size: 11px; font-weight: 600; padding: 2px 8px; border-radius: 999px; background: var(--ink); color: #fff; }

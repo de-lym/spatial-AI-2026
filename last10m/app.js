@@ -33,6 +33,7 @@ let mode = 'map', selC = 0, speedIx = 1, running = false, showTrails = true, sho
 let built = null;                 // the city on screen: { sig, lots, data, infra }
 let run = null;                   // the run on screen: { n, plan, label, built, world, card, done }
 const runs = [];                  // the last finished runs (oldest first), for the report and Memory
+const lastOfPlan = new Map();   // plan signature → the number of the last run of that plan
 let runCount = 0, world = null, memIx = -1, replay = null, uiClock = 0, memClock = 0, logSig = '', previewTimer = 0;
 
 // ---------------- building the city: geometry (main.js) → measured obstacles → infrastructure rules ----------------
@@ -247,7 +248,9 @@ $('l10-board').addEventListener('click', (e) => {
 function startRun() {
   if (plan.memory === 'fresh') for (const k of Object.keys(memory)) delete memory[k];
   const p = clonePlan(plan); stage.clear(); const b = buildCity(p);
-  run = { n: ++runCount, plan: p, label: planLabel(p), built: b, world: makeWorld(b, p), card: null, done: false };
+  const sig = planSig(p), same = lastOfPlan.get(sig) ?? null;
+  run = { n: ++runCount, plan: p, label: planLabel(p), built: b, world: makeWorld(b, p), card: null, done: false, sameAs: same };
+  lastOfPlan.set(sig, run.n);
   revealInfra(b.infra);
   world = run.world; running = true; logSig = ''; scoreOpen = false; renderScore();
   if (mode !== 'map') setMode('map');
@@ -397,9 +400,9 @@ function renderScore() {
   const P = (i) => (i > 0 ? cards[i - 1] : null);
   const bars = (rows) => `<div class="bars3">${rows.map(([l, v, max, col, txt]) => `<div class="r"><span>${l}</span><span class="tr"><i style="width:${max ? Math.min(100, v / max * 100) : 0}%;background:${col}"></i></span><b>${txt}</b></div>`).join('')}</div>`;
   const maxWalk = Math.max(1, ...cards.map((c) => c?.walkMaxM ?? 0)), maxYard = Math.max(1, ...cards.map((c) => c.points.private)), maxBox = Math.max(1, ...cards.map((c) => Math.max(c.points.rooftop, c.points.locker)));
-  el.innerHTML = `<div class="sc-head"><div><h2>Report · the last ${rs.length === 1 ? 'run' : `${rs.length} runs`} side by side</h2><span class="small">each run is one ${SHIFT_MIN}-minute shift${rs.length > 1 ? ' · ▲▼ against the run to its left' : ' · change the plan and run again to compare'}</span></div><button type="button" class="pill" data-sc="close">Close</button></div>
+  el.innerHTML = `<div class="sc-head"><div><h2>Report · the last ${rs.length === 1 ? 'run' : `${rs.length} runs`} side by side</h2><span class="small">each run is one ${SHIFT_MIN}-minute shift${rs.length > 1 ? ' · ▲▼ against the run to its left' : ' · change the plan and run again to compare'}${rs.some((r, i) => i > 0 && r.sameAs === rs[i - 1].n && r.plan.memory !== 'fresh') ? ' · between two runs of the same plan, ▲▼ is what the drones learned' : ''}</span></div><button type="button" class="pill" data-sc="close">Close</button></div>
     <div class="rp3" style="grid-template-columns:130px repeat(${rs.length}, minmax(0, 1fr))">
-      <div class="cnr"></div>${rs.map((r) => `<div class="ch">Run ${r.n} · ${esc(r.label)}<span class="sub" style="display:block;font-weight:400">${r.plan.centres.length} centre${r.plan.centres.length > 1 ? 's' : ''} · ${r.plan.drones} drones · ${r.plan.memory}</span></div>`).join('')}
+      <div class="cnr"></div>${rs.map((r) => `<div class="ch">Run ${r.n} · ${esc(r.label)}<span class="sub" style="display:block;font-weight:400">${r.plan.centres.length} centre${r.plan.centres.length > 1 ? 's' : ''} · ${r.plan.drones} drones · ${r.plan.memory}</span>${r.sameAs ? `<span class="same">same plan as run ${r.sameAs} · ${r.plan.memory === 'fresh' ? 'fresh memory: a repeat' : `memory from run ${r.sameAs}`}</span>` : ''}</div>`).join('')}
       <div class="rh">The city</div>${cell((c, r) => `<svg class="thumb" viewBox="-62 -62 124 124">${lotsSVG(r.built.lots)}${infraSVG(r.built.infra)}${clustersSVG(r.world.state, { r: 2.6 })}</svg>`)}
       <div class="rh">Homes · orders</div>${cell((c, r, i) => big(c.households, '', `${c.received} orders in ${SHIFT_MIN} min`, P(i)?.households, 1))}
       <div class="rh">In residents' hands</div>${cell((c, r, i) => big(c.handedPct, '%', `${c.handedN} of ${c.received} · ${c.backlog} still waiting for a drone`, P(i)?.handedPct, 1))}
