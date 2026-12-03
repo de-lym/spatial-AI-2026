@@ -16,6 +16,7 @@ import { createInkPass } from './ink.js?v=17';
 import { installParade } from './parade-integration.js?v=18';
 import { buildStreetscape } from './streetscape.js?v=36';
 import { installTutorial } from './tutorial.js?v=3';
+import { buildLots as planLots, DEFAULT_PLAN as PLAN_DEFAULT } from './last10m/plan.js';
 
 /* ====================================================================
    AIRSPACE — a location-aware drone delivery sandbox (synthetic, classroom only)
@@ -2351,8 +2352,8 @@ for (const k of Object.keys(S.layers)) $('lay-' + k).addEventListener('change', 
       m.addEventListener('input', () => { l.minAltM = +m.value; $(`lu-min-${k}-v`).textContent = l.minAltM + ' m'; apply(); });
     }
   }
-  const top = $('lu-top'); top.value = careTile.restrictedTopM; $('lu-top-v').textContent = careTile.restrictedTopM + ' m';
-  top.addEventListener('input', () => { careTile.restrictedTopM = +top.value; $('lu-top-v').textContent = top.value + ' m'; apply(); });
+  const top = $('lu-top'); if (top && careTile) { top.value = careTile.restrictedTopM; $('lu-top-v').textContent = careTile.restrictedTopM + ' m'; }
+  top?.addEventListener('input', () => { const ct = world.tiles.find((t) => t.name === 'Care Centre'); if (!ct) return; ct.restrictedTopM = +top.value; $('lu-top-v').textContent = top.value + ' m'; apply(); });
 }
 
 // scripted test situations (they create a normal order and let the simulation fly it)
@@ -2415,12 +2416,12 @@ function resetWorld(silent = false) {
   S.ruleHits.fill(0); S.timers = { spawn: 40, evaluate: 0, sense: 0 };
   S.customers.forEach((c) => { c.orderTime = null; c.selectedRestaurant = null; });
   const rz = world.restricted.find((r) => r.id === 'HZ-1');
-  if (rz.active) { rz.active = false; bump(); legCache.clear(); refreshAirspace(); $('sc-closed').textContent = 'Raise hazard HZ-1 over DS-3'; }
+  if (rz?.active) { rz.active = false; bump(); legCache.clear(); refreshAirspace(); $('sc-closed').textContent = 'Raise hazard HZ-1 over DS-3'; }
   for (let i = 0; i < MAX_COURIERS; i++) addCourier();
   // the four scripted first deliveries: each drone's first order is pinned to it, so the previewed routes are the flown routes
   // one short, one medium and two long trips (hub → pickup → delivery) reaching different edges of the city
   const plan = [['D-01', 'PS-1', 'DS-5'], ['D-02', 'PS-2', 'DS-9'], ['D-03', 'PS-3', 'DS-8'], ['D-04', 'PS-1', 'DS-7']];
-  for (const [d, r, c] of plan) {
+  for (const [d, r, c] of (L10 ? [] : plan)) {
     const R = S.restaurants.find((x) => x.stationId === r), C = S.customers.find((x) => x.stationId === c);
     const o = createOrder(C, R); o.pin = d;
     S.missions.push({ drone: d, restaurant: R, customer: C, order: o });
@@ -2588,6 +2589,7 @@ function frame() {
 }
 let droneView = { render() {} };
 try { droneView = installDroneView({ scene, canvas: $('drone-live'), getDrone: () => selectedDrone(), hiddenWhileRendering: [selRing] }); } catch (e) { console.error('Live drone view unavailable', e); }
+if (L10) try { buildPlanCity(planLots(PLAN_DEFAULT, 3)); } catch (e) { console.error(e); }   // a city with rooftops, so the parade engine finds its pads; app.js rebuilds it from the user's plan
 if (PARADE_MODE) parade = installParade({ S, scene, world, planRoute, segCheck, camera, controls, removeOrder, routeLayer, selRing, setAdvanced, toast, SLAB, streetLabels, ink });
 const tutorial = parade || L10 ? null : installTutorial({ selectDrone, clearDroneSelection, S });
 if (tutorial) $('btn-tour').addEventListener('click', () => tutorial.start(true));

@@ -66,12 +66,12 @@ export function createStage({ scene, couriers, obstacles = () => [] }) {
     for (const o of S.orders) if (o.outcome === 'delivered' || o.outcome === 'delivered-alt') {
       const there = S.t < o.tDone + (o.collectDelay ?? 60); const m0 = parcels.get(o.id);
       if (!there) { if (m0 && m0.visible) m0.visible = false; continue; }
-      if (!parcels.has(o.id)) { const m = new THREE.Mesh(new THREE.BoxGeometry(0.34, 0.26, 0.34), M.parcel); const at = o.dropAt ?? o.addr; m.position.set(at.x, SLAB + 0.13, at.z); m.castShadow = true; root.add(m); parcels.set(o.id, m); }
+      if (!parcels.has(o.id)) { const m = new THREE.Mesh(new THREE.BoxGeometry(0.34, 0.26, 0.34), M.parcel); const at = o.dropAt ?? o.addr; m.position.set(at.x, SLAB + (at.y ?? 0) + 0.13, at.z); m.castShadow = true; root.add(m); parcels.set(o.id, m); }
     }
     // parked cars (only where a car is actually blocking a pad a drone is serving)
-    for (const o of S.orders) { const on = o.car && S.t < o.carUntil && o.status === 'active'; let c = cars.get(o.id); if (on && !c) { c = carMesh(); c.position.set(o.addr.x + 0.2, SLAB, o.addr.z); cars.set(o.id, c); } if (c) c.visible = !!on; }
+    for (const o of S.orders) { const on = o.car && S.t < o.carUntil && o.carUntil !== Infinity && o.status === 'active'; let c = cars.get(o.id); if (on && !c) { c = carMesh(); c.position.set(o.addr.x + 0.2, SLAB, o.addr.z); cars.set(o.id, c); } if (c) c.visible = !!on; }
     // people and dogs
-    const seen = new Set();
+    const seen = new Set(); for (const m of agentMeshes.values()) m.visible = false;
     for (const a of [...S.agents.peds, ...S.agents.dogs]) {
       seen.add(a.id); let m = agentMeshes.get(a.id);
       if (!m) { m = a.kind === 'dog' ? kit.figure(kit.dog, 0.55) : kit.figure(kit.walkers[(a.id.charCodeAt(a.id.length - 1) + 3) % kit.walkers.length], 0.9); agentMeshes.set(a.id, m); root.add(m); }
@@ -104,7 +104,7 @@ export function createStage({ scene, couriers, obstacles = () => [] }) {
     const d = selId ? world.droneOf(selId) : null;
     target.visible = !!(d?.order && d.target); backup.visible = !!(d?.order?.addr.backup); sensorRing.visible = !!(d?.order && d.phase !== 'idle');
     if (d?.order) {
-      target.position.set(d.order.addr.x, SLAB + 0.03, d.order.addr.z); target.material = d.target?.backup ? ringM.backup : ringM.target;
+      target.position.set((d.target ?? d.order.addr).x, SLAB + ((d.target ?? d.order.addr).y ?? 0) + 0.03, (d.target ?? d.order.addr).z); target.material = d.target?.backup ? ringM.backup : ringM.target;
       if (d.order.addr.backup) backup.position.set(d.order.addr.backup.x, SLAB + 0.03, d.order.addr.backup.z); backup.material = d.target?.backup ? ringM.target : ringM.backup;
       const r = Math.max(0.5, Math.min(6, Math.max(3, 2.6 + (d.y - SLAB) * 0.3))); sensorRing.scale.setScalar(r); sensorRing.position.set(d.x, SLAB + 0.04, d.z);
     }
@@ -190,5 +190,33 @@ export function createStage({ scene, couriers, obstacles = () => [] }) {
   const setMainOnly = (list) => { mainOnly = list.filter(Boolean); };
   const projectWith = (cam, p, w, h) => { const v = new THREE.Vector3(p.x, p.y ?? SLAB, p.z).project(cam); return { x: (v.x + 1) / 2 * w, y: (1 - v.y) / 2 * h, front: v.z < 1 }; };
   const resetCache = () => dirCache.clear();
-  return { sync, syncTrails, trails, renderCell, renderBig, projectWith, setMainOnly, resetCache, root, ISO };
+  // ---------- v3: the generated infrastructure in 3D (lockers, rooftop pads, yard spots, rooftop hubs) ----------
+  const infra = new THREE.Group(); infra.name = 'drop points'; root.add(infra);
+  const padM = new THREE.MeshBasicMaterial({ color: 0x141414, side: THREE.DoubleSide }), padLight = new THREE.MeshBasicMaterial({ color: 0x8d8d8d, side: THREE.DoubleSide });
+  function syncInfra(points = [], hubs = []) {
+    while (infra.children.length) { const c = infra.children.pop(); c.traverse((o) => o.geometry?.dispose?.()); }
+    for (const p of points) {
+      const y = SLAB + (p.y ?? 0);
+      if (p.type === 'locker') {                                 // a ground locker: a small cabinet with a landing plate on top
+        const g = new THREE.Group(); const body = new THREE.Mesh(new THREE.BoxGeometry(1.0, 0.75, 0.55), M.light); body.position.y = 0.375; body.castShadow = true;
+        const top = new THREE.Mesh(new THREE.BoxGeometry(1.1, 0.06, 0.65), M.dark); top.position.y = 0.78; g.add(body, top);
+        for (let k = -1; k <= 1; k++) { const door = new THREE.Mesh(new THREE.BoxGeometry(0.26, 0.5, 0.02), M.mid); door.position.set(k * 0.3, 0.38, 0.285); g.add(door); }
+        g.position.set(p.x, y, p.z - 0.6); infra.add(g);
+      } else {
+        const r = new THREE.Mesh(new THREE.RingGeometry(p.type === 'rooftop' ? 0.75 : 0.45, p.type === 'rooftop' ? 0.88 : 0.53, 40), p.type === 'rooftop' ? padM : padLight); r.rotation.x = -Math.PI / 2; r.position.set(p.x, y + 0.04, p.z); infra.add(r);
+      }
+    }
+    for (const h of hubs) if (h.roof) { const plate = new THREE.Mesh(new THREE.BoxGeometry(3.6, 0.08, 3.6), M.mid); plate.position.set(h.x, SLAB + h.y + 0.04, h.z); infra.add(plate); }
+  }
+  /** forget every actor mesh (a new world, possibly with another fleet size) */
+  function clear() {
+    for (const h of drones ?? []) root.remove(h.g, h.parcel, h.tether);
+    drones = null;
+    for (const m of [...agentMeshes.values(), ...cars.values(), ...parcels.values(), ...birds]) root.remove(m);
+    for (const v of clouds.values()) root.remove(v.pts);
+    agentMeshes.clear(); cars.clear(); parcels.clear(); clouds.clear(); birds.length = 0;
+    for (const t of trailState) for (const k of ['solid', 'dash']) if (t?.[k]) { trails.remove(t[k]); t[k].geometry.dispose(); }
+    trailState.length = 0; target.visible = false; backup.visible = false; sensorRing.visible = false;
+  }
+  return { sync, syncTrails, trails, renderCell, renderBig, projectWith, setMainOnly, resetCache, root, ISO, syncInfra, clear };
 }
