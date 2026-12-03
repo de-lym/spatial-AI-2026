@@ -220,7 +220,7 @@ export function createStage({ scene, couriers, obstacles = () => [] }) {
   let marks = [];
   function inkMark(k, size) {
     const g = new THREE.Group();
-    const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: inkTex[k % 3], transparent: true, depthWrite: false })); sp.scale.set(size, size, 1); sp.position.y = size * 0.6; g.add(sp);
+    const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: inkTex[k % 3], transparent: true, alphaTest: 0.5, depthWrite: true })); sp.scale.set(size, size, 1); sp.position.y = size * 0.6; g.add(sp);
     const blot = new THREE.Mesh(new THREE.CircleGeometry(size * 0.2, 20), blotM); blot.rotation.x = -Math.PI / 2; blot.scale.set(1, 0.8, 1); blot.position.y = 0.06; g.add(blot);
     return { g, sp, blot, size, phase: k * 1.37 };
   }
