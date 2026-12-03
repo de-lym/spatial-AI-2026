@@ -1,430 +1,505 @@
-// Last 10m v2 — the application: one shared city, nine drones, a human operator who triages.
-// Views: Map (routes, incident dots, delivery radius) · Monitor (3×3 wall of drone cameras) · Scene (one drone: console + camera).
-// main.js builds and draws the city; this module runs the world simulation on top of it.
-import { BOARD, PRESETS, DEFAULT_SETTINGS, createWorld, TIER_NAME, TITLE, SCENE_OF, WORLD_CONST } from './world.js?v=10';
-import { createStage } from './stage.js?v=10';
-import { SCALE_M, HUB } from './scenes.js';
-import { LEVEL_TEXT } from './sim.js';
+// Last 10m v3.1 — the density city. The user plays two roles beside one live map: city planner (a few density centres, each with
+// its own density and reach, decide the whole city) and fleet operator (how many drones). Fixed rules generate shops, hubs and drop
+// points, and every event is handled by a rule — nobody sits at a console. Each run is one 10-minute shift; the report puts the last
+// three runs side by side. Views: Map (plan left, run + fleet right) · Memory (a run on the plan, with a zoomed replay).
+import { createWorld, TITLE, TIER, EVENT_TYPES } from './world.js?v=16';
+import { createStage } from './stage.js?v=23';
+import { buildLots, generateInfra, approxObstacles, PRESETS, LEVELS, floorsOfPeak, FLEET_MAX, SCALE_M, LOT_HALF } from './plan.js?v=36';
 
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 const fmtT = (t) => `${String(Math.floor(t / 60)).padStart(2, '0')}:${String(Math.floor(t % 60)).padStart(2, '0')}`;
+const fmtN = (v, u = '') => (v == null || Number.isNaN(v) ? '—' : `${v}${u}`);
 const store = {
   get(k, d) { try { const v = JSON.parse(localStorage.getItem(k)); return v ?? d; } catch { return d; } },
   set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* storage unavailable: run without persistence */ } },
 };
 const TIER_COLOR = { 1: '#D93A26', 2: '#E8791B', 3: '#E3A11B' };
-const TIER_CLS = { 1: 't1', 2: 't2', 3: 't3' };
-const SPEEDS = [1, 2, 4, 8];
+const INK = '#141414', MUTED = '#6E6C69', LIGHT = '#D9D5CD';
+// the plan is drawn in greys; red is kept for the density centres and for events
+const KIND_FILL = { house: '#E9E7E1', mid: '#A9A7A1', tower: '#4A4946', park: '#D8D6CF', pond: '#D8D6CF', hub: '#141414', civic: '#DEDCD6', care: '#DEDCD6' };
+const SPEEDS = [1, 4, 8, 16];
+const SHIFT_MIN = 10;
+const KEEP_RUNS = 3;
 
 const city = window.__sim;
 if (!city) throw new Error('Last 10m: the city (main.js) did not start.');
 
 // ---------------- state ----------------
-let settings = { ...DEFAULT_SETTINGS, ...store.get('l10.v2.settings', {}) };
-let draft = {};
-const memory = store.get('l10.v2.memory', {});
-let runs = store.get('l10.v2.runs', []);                 // the last two finished runs, with their settings
-let runNo = store.get('l10.v2.runNo', 0);
-let lastSettings = null; let world = null, builtKey = '', cityData = null, building = false;
-let showTrails = true; const viewIx = {};
-let running = true, speedIx = 0, mode = 'map', sel = null, showKnow = false, scoreOpen = false, boardOpen = true, boardTouched = false;
-let reportShown = false, scoreClock = 0, uiClock = 0, memClock = 0, cellRR = 0, sideSig = '', consoleSig = '';
+const clonePlan = (p) => JSON.parse(JSON.stringify(p));
+let plan = store.get('l10.v31.plan', null) ?? { centres: clonePlan(PRESETS.mixed.centres), drones: 9, seed: 2026, memory: 'retained' };
+const memory = store.get('l10.v3.memory', {});
+let mode = 'map', selC = 0, speedIx = 2, running = false, showTrails = true, showKnow = false, scoreOpen = false;
+let built = null;                 // the city on screen: { sig, lots, data, infra }
+let run = null;                   // the run on screen: { n, plan, label, built, world, card, done }
+const runs = [];                  // the last finished runs (oldest first), for the report and Memory
+const lastOfPlan = new Map();   // plan signature → the number of the last run of that plan
+let runCount = 0, world = null, memIx = -1, replay = null, uiClock = 0, memClock = 0, logSig = '', previewTimer = 0;
 
-// ---------------- city + run lifecycle ----------------
-function ensureCity() {
-  const key = `${settings.preset}:${settings.seed}`;
-  if (key !== builtKey) { planCache.clear(); city.rebuildCity({ preset: settings.preset, seed: settings.seed }); cityData = city.exportCity(); builtKey = key; stage?.resetCache(); }
+// ---------------- building the city: geometry (main.js) → measured obstacles → infrastructure rules ----------------
+const planSig = (p) => JSON.stringify([p.centres.map((c) => [Math.round(c.x), Math.round(c.z), Math.round(c.r), c.peak]), p.seed, p.drones]);
+function useBuilt(b) {
+  if (built === b || built?.sig === b.sig) { built = b; return b; }
+  city.buildPlanCity(b.lots); planCache.clear(); stage.resetCache(); stage.syncInfra(b.infra.points, b.infra.hubs);
+  built = b; return b;
 }
-function startRun() {
-  ensureCity();
-  if (world && world.state.t > 30) { runs = [{ n: runNo, settings: { ...lastSettings }, card: world.scorecard() }, ...runs].slice(0, 2); store.set('l10.v2.runs', runs); store.set('l10.v2.memory', memory); }   // the run that was going is kept for the comparison
-  lastSettings = { ...settings };
-  world = createWorld(settings, { obstacles: cityData.obstacles, low: cityData.low, roads: cityData.roads, tiles: cityData.tiles, memory, plan: planner });
-  runNo++; store.set('l10.v2.runNo', runNo);
-  scoreOpen = false; reportShown = false; sideSig = ''; consoleSig = ''; if (mode === 'scene' && !world.droneOf(sel)) sel = 'D-01';
-  renderBoard(); renderSide(); renderStatus(); renderScore();
+function buildCity(p = plan) {
+  const sig = planSig(p); if (built && built.sig === sig) return built;
+  const lots = buildLots(p, 3);
+  city.buildPlanCity(lots);
+  const data = city.exportCity();
+  const infra = generateInfra(lots, { obstacles: data.obstacles, low: data.low, drones: p.drones });
+  planCache.clear(); stage.resetCache(); stage.syncInfra([], []);   // drop points stay hidden until the city runs
+  built = { sig, lots, data, infra };
+  return built;
 }
-
-// ---------------- flight boundary system: the AIRSPACE route planner decides every leg ----------------
-// (map edge, building volumes + clearance, restricted volumes, permitted airspace with landing columns). Plans are cached per city.
+function makeWorld(b, p) {
+  return createWorld({ stage: 3, seed: p.seed, memory: p.memory, drones: p.drones, shiftMin: SHIFT_MIN },
+    { obstacles: b.data.obstacles, low: b.data.low, roads: b.data.roads, tiles: b.data.tiles, memory, plan: planner, city: { lots: b.lots, ...b.infra } });
+}
 const planCache = new Map();
 function planner(from, to, opts) {
-  const r1 = (v) => Math.round(v * 20) / 20, key = `${builtKey}|${r1(from.x)},${r1(from.y)},${r1(from.z)}>${r1(to.x)},${r1(to.y)},${r1(to.z)}|${opts?.base ?? ''}`;
+  const r1 = (v) => Math.round(v * 20) / 20, key = `${built?.sig}|${r1(from.x)},${r1(from.y)},${r1(from.z)}>${r1(to.x)},${r1(to.y)},${r1(to.z)}|${opts?.base ?? ''}`;
   if (planCache.has(key)) return planCache.get(key);
   const r = city.planRoute(from, to, opts); const out = r?.ok ? { ok: true, pts: r.pts } : { ok: false };
   if (planCache.size > 4000) planCache.clear(); planCache.set(key, out); return out;
 }
+/** which preset the plan still is, if any */
+const presetOf = (p) => Object.keys(PRESETS).find((k) => JSON.stringify(PRESETS[k].centres) === JSON.stringify(p.centres.map(({ x, z, r, peak }) => ({ x, z, r, peak }))));
+const planLabel = (p) => PRESETS[presetOf(p)]?.label ?? 'Custom';
 
 // ---------------- 3D ----------------
 const stage = createStage({ scene: city.scene, couriers: city.S.couriers, obstacles: () => city.world.obstacles });
-{ const cam = city.camera, ctl = city.controls; ctl.target.set(0, 0, 4); cam.position.set(60, 52, 64); cam.zoom = 0.4; cam.updateProjectionMatrix(); ctl.update(); ctl.saveState?.(); }
-stage.setMainOnly([stage.trails]);                              // trails are drawn on the Map only
-city.S.layers.rest = false; city.S.layers.perm = false; city.S.layers.cand = false; city.S.layers.sel = false;   // no airspace boxes on screen
+stage.setMainOnly([stage.trails]);
+city.S.layers.rest = false; city.S.layers.perm = false; city.S.layers.cand = false; city.S.layers.sel = false;
 const hideAirspaceDrones = () => city.S.couriers.forEach((c) => { c.mesh.visible = false; if (c.label) c.label.visible = false; if (c.halo) c.halo.visible = false; });
+/** frame the whole city in the free space between the two side cards */
+function fitCity() {
+  const cam = city.camera, ctl = city.controls, W = window.innerWidth, H = window.innerHeight;
+  const left = 324, right = W > 900 ? 424 : 16, top = 76, bottom = 80, fw = Math.max(200, W - left - right), fh = Math.max(200, H - top - bottom);
+  ctl.target.set(0, 0, 0); cam.position.set(60, 52, 64); cam.zoom = 0.4; cam.updateProjectionMatrix(); ctl.update();
+  for (let k = 0; k < 3; k++) {
+    const pts = [[-66, 0, -66], [66, 0, -66], [66, 0, 66], [-66, 0, 66], [0, 22, 0]].map(([x, y, z]) => stage.projectWith(cam, { x, y, z }, W, H));
+    const x0 = Math.min(...pts.map((p) => p.x)), x1 = Math.max(...pts.map((p) => p.x)), y0 = Math.min(...pts.map((p) => p.y)), y1 = Math.max(...pts.map((p) => p.y));
+    cam.zoom *= Math.min(fw / (x1 - x0), fh / (y1 - y0)) * 0.96; cam.updateProjectionMatrix();
+    // slide the view so the city's centre sits in the middle of the free space
+    const c = stage.projectWith(cam, { x: 0, y: 0, z: 0 }, W, H), want = { x: left + fw / 2, y: top + fh / 2 };
+    const right3 = new city.camera.position.constructor().setFromMatrixColumn(cam.matrixWorld, 0), up3 = new city.camera.position.constructor().setFromMatrixColumn(cam.matrixWorld, 1);
+    const ppu = (cam.right - cam.left) / cam.zoom / W;   // world units per pixel
+    const dx = (c.x - want.x) * ppu, dy = (c.y - want.y) * ppu;
+    const off = right3.multiplyScalar(dx).add(up3.multiplyScalar(-dy));
+    ctl.target.add(off); cam.position.add(off); cam.updateProjectionMatrix(); ctl.update();
+  }
+  ctl.saveState?.();
+}
+fitCity();
+let fitTimer = 0; window.addEventListener('resize', () => { clearTimeout(fitTimer); fitTimer = setTimeout(fitCity, 200); });
 
-// ---------------- helpers ----------------
-const tierOf = (d) => (d.event && ['open', 'acknowledged', 'auto'].includes(d.event.status) ? d.event.tier : 0);
-const openTier = (d) => (['open', 'auto'].includes(d.event?.status) ? d.event.tier : 0);   // flashing: critical, being handled right now
-const orderLine = (d) => (d.order ? `#${d.order.id}${d.order.urgent ? ' · URGENT' : ''} → ${d.order.addr.name}` : 'idle at hub');
-const phaseText = (d) => ({ idle: 'idle at hub', enter: 'flying out', locate: 'locating', confirm: 'asking customer', descend: 'descending', scan: 'scanning', verify: 'verifying', wait: 'waiting', lower: 'lowering', reel: 'reeling in', release: 'releasing', reelup: 'reeling up', leave: 'flying home', return: 'returning (aborted)', land: 'landing', shift: 'moving to backup', climb: 'climbing', pickup: 'collecting at the shop' }[d.phase] ?? d.phase);
-const dist = (a, b) => Math.hypot(a.x - b.x, a.z - b.z);
-function counts() {
-  const S = world.state, c = { 1: 0, 2: 0, 3: 0 }; for (const e of S.events) if (e.status === 'open' || e.status === 'auto') c[e.tier]++;
-  const delivered = S.orders.filter((o) => o.outcome && o.outcome !== 'aborted').length, aborted = S.orders.filter((o) => o.outcome === 'aborted').length;
-  return { open: c, delivered, aborted, inflight: S.drones.filter((d) => d.order).length, onHold: S.events.filter((e) => e.status === 'open').length };
+// ---------------- icons ----------------
+const EV_ICON = {
+  ped: '<circle cx="12" cy="5" r="2.2"/><path d="M12 8v6l-3 7M12 14l3 7M8 11h8"/>', dog: '<path d="M4 12h10l3-4h3v3l-2 2v7M6 12v8M14 12v8M4 12 3 9"/>', car: '<path d="M3 15v-3l2-5h14l2 5v3zM6 18v-3M18 18v-3"/>',
+  pigeon: '<path d="M2 11c3-3 5-3 7 0 2-3 4-3 7 0M9 17c2-2 3-2 5 0 2-2 3-2 5 0"/>', conflict: '<path d="M5 5l14 14M19 5 5 19"/>', nofly: '<circle cx="12" cy="12" r="8"/><path d="M6 6l12 12"/>',
+  occluded: '<path d="M12 3v4M12 17v4M3 12h4M17 12h4M6 6l2 2M16 16l2 2M6 18l2-2M16 8l2-2"/>',
+};
+const evIcon = (t, size = 20) => `<span class="evi" style="background:${TIER_COLOR[TIER[t] ?? 2]};width:${size}px;height:${size}px"><svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">${EV_ICON[t] ?? ''}</svg></span>`;
+const svgEvIcon = (t, x, y, r) => `<g transform="translate(${x},${y})"><circle r="${r}" fill="${TIER_COLOR[TIER[t] ?? 2]}" stroke="#fff" stroke-width="${r * 0.18}"/><g transform="scale(${r / 13}) translate(-12,-12)" fill="none" stroke="#fff" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round">${EV_ICON[t] ?? ''}</g></g>`;
+
+// ---------------- the plan drawing (shared by Plan, Memory and the report) ----------------
+const EXT = 62;
+function lotsSVG(lots, { labels = false } = {}) {
+  let out = '';
+  for (const r of [-56, -40, -24, -8, 8, 24, 40, 56]) out += `<rect x="${-EXT}" y="${r - 2.15}" width="${EXT * 2}" height="4.3" fill="#E4E1DA"/><rect x="${r - 2.15}" y="${-EXT}" width="4.3" height="${EXT * 2}" fill="#E4E1DA"/>`;
+  for (const l of lots) {
+    const f = KIND_FILL[l.kind] ?? '#ddd', x = l.cx - LOT_HALF, y = l.cz - LOT_HALF;
+    if (l.kind === 'park' || l.kind === 'pond') { out += `<rect x="${x}" y="${y}" width="${LOT_HALF * 2}" height="${LOT_HALF * 2}" rx="1.2" fill="${f}"><title>${esc(l.name)} (fixed)</title></rect><path d="${[2.5, 5.5, 8.5].map((k) => `M${x + k} ${y + 11.2}L${x + 11.2} ${y + k}M${x + 0.8} ${y + k}L${x + k} ${y + 0.8}`).join('')}" stroke="#A9A69F" stroke-width=".45" pointer-events="none"/>`; continue; }
+    out += `<rect x="${x}" y="${y}" width="${LOT_HALF * 2}" height="${LOT_HALF * 2}" rx="1.2" fill="${f}"><title>${esc(l.name)}${l.far ? ` · FAR ${l.far}` : ''}${l.households ? ` · ${l.households} households` : ''}</title></rect>`;
+    if (l.kind === 'tower') out += `<rect x="${l.cx - 2.8}" y="${l.cz - 2.8}" width="5.6" height="5.6" rx=".6" fill="none" stroke="#F1EFEA" stroke-width=".5" pointer-events="none"/>`;
+    if (l.kind === 'hub') out += `<text x="${l.cx}" y="${l.cz + 1.6}" text-anchor="middle" font-size="5" font-weight="700" fill="#fff" pointer-events="none">H</text>`;
+    if (l.kind === 'civic' || l.kind === 'care') out += `<path d="M${x + 1.5} ${y + 10.2}L${x + 10.2} ${y + 1.5}" stroke="#A9A59D" stroke-width=".6" pointer-events="none"/><text x="${l.cx}" y="${l.cz + 1.2}" text-anchor="middle" font-size="2.6" fill="${MUTED}" pointer-events="none">${l.kind === 'civic' ? 'school' : 'care'}</text>`;
+    if (l.shop) out += `<path d="M${l.cx - 2.2} ${l.cz + 4.1}h4.4l-.6 1.1h-3.2z" fill="${INK}" pointer-events="none"/>`;
+    if (labels && l.households) out += `<text x="${l.cx}" y="${l.cz - 3.6}" text-anchor="middle" font-size="2.4" fill="${l.kind === 'tower' ? '#fff' : MUTED}" pointer-events="none">${l.households}</text>`;
+  }
+  return out;
+}
+function infraSVG(infra, { click = false } = {}) {
+  let out = '';
+  for (const p of infra.points) {
+    const c = click ? ` class="clk" data-pt="${p.id}"` : '';
+    const X = (r) => `<path d="M${p.x - r} ${p.z - r}L${p.x + r} ${p.z + r}M${p.x + r} ${p.z - r}L${p.x - r} ${p.z + r}" stroke="${INK}" stroke-width=".6" stroke-linecap="round"/>`;
+    if (p.type === 'private') out += `<g${c}><circle cx="${p.x}" cy="${p.z}" r="1.5" fill="#fff" fill-opacity=".85"/>${X(0.95)}<title>Yard spot · ${p.households} household${p.households > 1 ? 's' : ''}</title></g>`;
+    else if (p.type === 'rooftop') out += `<g${c}><rect x="${p.x - 1.7}" y="${p.z - 1.7}" width="3.4" height="3.4" rx=".4" fill="#fff" stroke="${INK}" stroke-width=".5"/>${X(0.95)}<title>Rooftop · ${p.floors} floors · ${p.households} households</title></g>`;
+    else out += `<g${c}><rect x="${p.x - 1.7}" y="${p.z - 1.1}" width="3.4" height="2.2" rx=".4" fill="${INK}"/><path d="M${p.x - 0.6} ${p.z - 1.1}v2.2M${p.x + 0.6} ${p.z - 1.1}v2.2" stroke="#fff" stroke-width=".3"/><title>Locker ${p.id} · ${p.households} households</title></g>`;
+  }
+  for (const h of infra.hubs) out += `<g pointer-events="none"><circle cx="${h.x}" cy="${h.z + (h.roof ? 0 : -9.5)}" r="2.3" fill="${h.roof ? INK : '#fff'}" stroke="${INK}" stroke-width=".5"/><text x="${h.x}" y="${h.z + (h.roof ? 0.9 : -8.6)}" text-anchor="middle" font-size="2.6" font-weight="700" fill="${h.roof ? '#fff' : INK}">${h.drones}</text></g>`;
+  return out;
+}
+const tracksSVG = (S) => (S.tracks ?? []).map((tr) => { let d = '', pen = false; for (const p of tr) { if (!p) { pen = false; continue; } d += `${pen ? 'L' : 'M'}${p[0]},${p[1]}`; pen = true; } return d ? `<path d="${d}" fill="none" stroke="${INK}" stroke-opacity=".22" stroke-width=".35" stroke-linejoin="round" pointer-events="none"/>` : ''; }).join('');
+/** events grouped by type and place (a 10 u cell) → one icon with a count */
+function eventClusters(S) {
+  const m = new Map();
+  for (const e of S.events) { const k = `${e.type}:${Math.round(e.pos.x / 10)},${Math.round(e.pos.z / 10)}`; const c = m.get(k) ?? { type: e.type, x: 0, z: 0, n: 0, first: e }; c.x += e.pos.x; c.z += e.pos.z; c.n++; m.set(k, c); }
+  return [...m.values()].map((c) => ({ ...c, x: c.x / c.n, z: c.z / c.n }));
+}
+function clustersSVG(S, { click = false, r = 2.2 } = {}) {
+  const off = { ped: [0, 0], dog: [1.2, -1.2], car: [-1.2, 1.2], pigeon: [0, -2], conflict: [2, 0], nofly: [-2, 0], occluded: [0, 2] };
+  return eventClusters(S).map((c) => { const [ox, oy] = off[c.type] ?? [0, 0], x = c.x + ox, y = c.z + oy;
+    return `<g${click ? ` class="clk ev" data-ev="${c.first.id}" data-type="${c.type}"` : ''}>${svgEvIcon(c.type, x, y, r)}${c.n > 1 ? `<text x="${x + r * 0.9}" y="${y - r * 0.7}" font-size="${r * 1.05}" font-weight="700" fill="${INK}" stroke="#fff" stroke-width=".35" paint-order="stroke">×${c.n}</text>` : ''}<title>${esc(TITLE[c.type])} × ${c.n}</title></g>`; }).join('');
 }
 
-// ---------------- mode switching ----------------
-function setMode(m, id) {
-  mode = m; if (id) sel = id; if (!sel) sel = 'D-01';
-  if (!boardTouched) boardOpen = m === 'map';
-  document.body.dataset.mode = m;
-  document.querySelectorAll('#l10-switch button').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.mode === m || (m === 'scene' && b.dataset.mode === 'monitor'))));
-  window.__l10.drawMain = m === 'map';
-  if (m === 'monitor') sizeCells(); if (m === 'scene') sizeBig();
-  sideSig = ''; consoleSig = ''; renderBoard(); renderSide(); renderStatus();
-}
-
-// ---------------- Simulation board ----------------
-const groupsOf = () => [...new Set(BOARD.map((b) => b.group))];
-function fmtVal(p, v) { return `${v}${p.unit ? (p.unit === '%' || p.unit === 'm' || p.unit === '/min' ? '' : ' ') + p.unit : ''}`; }
-function renderBoard() {
-  const val = (k) => (k in draft ? draft[k] : settings[k]);
-  const dirty = Object.keys(draft).some((k) => draft[k] !== settings[k]);
-  const pend = (k) => (k in draft && draft[k] !== settings[k] ? '<span class="tag pending">unsaved</span>' : '');
-  const slider = (p) => `<label class="param"><span class="row"><span class="name">${esc(p.label)}${pend(p.key)}</span><span class="val">${esc(fmtVal(p, val(p.key)))}</span></span>
-      <input type="range" min="${p.min}" max="${p.max}" step="${p.step}" value="${+val(p.key)}" data-key="${p.key}" aria-label="${esc(p.label)}"></label>`;
-  const mem = val('memory');
-  $('l10-board').innerHTML = `
-    <div class="ctrl"><button type="button" class="black" data-act="run">${running ? 'Pause' : 'Run'}</button><button type="button" class="pill" data-act="speed">${SPEEDS[speedIx]}×</button><button type="button" class="pill" data-act="reset">Reset</button>
-      <button type="button" class="pill fold" data-act="fold" aria-expanded="${boardOpen}" title="${boardOpen ? 'Collapse the board' : 'Expand the board'}">${boardOpen ? '▾' : '▸'}</button></div>
-    <div class="head"><h2>Simulation board</h2><span class="small">run ${runNo}${dirty ? ' · unsaved edits' : ''}</span></div>
-    <div class="bbody" ${boardOpen ? '' : 'hidden'}>
-      <div class="grp"><div class="gl">City · building cluster${pend('preset')}</div>
-        <div class="presets" role="group" aria-label="Building cluster">${PRESETS.map((p) => `<button type="button" data-preset="${p.id}" aria-pressed="${val('preset') === p.id}">${esc(p.label)}</button>`).join('')}</div></div>
-      ${groupsOf().map((g) => `<div class="grp"><div class="gl">${g}</div><div class="params">${BOARD.filter((b) => b.group === g).map(slider).join('')}
-        ${g === 'Weather' ? `<div class="param"><span class="row"><span class="name">Agent memory${pend('memory')}</span></span><span class="seg" role="group" aria-label="Memory"><button type="button" data-mem="fresh" aria-pressed="${mem === 'fresh'}">Fresh</button><button type="button" data-mem="retained" aria-pressed="${mem === 'retained'}">Retained</button></span></div>` : ''}</div></div>`).join('')}
+// ---------------- left: the city plan (always beside the map) ----------------
+const SPOTS = [{ x: -36, z: -36 }, { x: 36, z: 36 }, { x: -36, z: 36 }, { x: 36, z: -36 }, { x: 0, z: -40 }, { x: 40, z: 0 }];
+const lvlIx = (peak) => { let b = 0; LEVELS.forEach((v, i) => { if (Math.abs(v - peak) < Math.abs(LEVELS[b] - peak)) b = i; }); return b; };
+const ICON = { minus: '<svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M2 6h8" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>', plus: '<svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M2 6h8M6 2v8" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>', x: '<svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true"><path d="M2 2l6 6M8 2 2 8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>' };
+/** the drop points the plan card shows: only once the city has run (they come from the built city, not from the plan) */
+const shownRun = () => (run ?? null);
+function renderPlan() {
+  const p = run && !run.done ? run.plan : plan, lots = buildLots(p, 3), preset = presetOf(p), locked = run && !run.done, R = shownRun();
+  let hh = 0, towers = 0; for (const l of lots) { hh += l.households ?? 0; if (l.kind === 'tower') towers++; }
+  const centres = p.centres.map((q, k) => `<circle cx="${q.x}" cy="${q.z}" r="${q.r}" fill="#D93A26" fill-opacity="${k === selC ? 0.1 : 0.04}" stroke="#D93A26" stroke-width="${k === selC ? 0.8 : 0.55}" stroke-dasharray="2.4 2" class="hdl" data-ring="${k}"/>
+    <g class="ctr" data-c="${k}"><circle cx="${q.x}" cy="${q.z}" r="${k === selC ? 4.2 : 3.6}" fill="#D93A26" stroke="#fff" stroke-width="1" data-c="${k}"/><text x="${q.x}" y="${q.z + 1.5}" text-anchor="middle" font-size="4.2" font-weight="700" fill="#fff" pointer-events="none">${k + 1}</text><title>Centre ${k + 1} · up to ${floorsOfPeak(q.peak)} floors</title></g>`).join('');
+  const t = R?.built.infra.stats.byType;
+  $('l10-plan').innerHTML = `
+    <div class="p-head"><h2><span class="stepno">1</span>City plan</h2><span class="small">${locked ? 'running · locked' : 'you are the planner'}</span></div>
+    <span class="seg presets" role="group" aria-label="Preset layouts">${Object.entries(PRESETS).map(([k, v]) => `<button type="button" data-preset="${k}" aria-pressed="${k === preset}" ${locked ? 'disabled' : ''}>${v.label}</button>`).join('')}<button type="button" aria-pressed="${!preset}" disabled>Custom</button></span>
+    <svg id="l10-plansvg" class="plan-svg ${locked ? '' : 'edit'} mini" viewBox="-62 -62 124 124" role="img" aria-label="City plan: drag a red centre to move it, drag its ring to change its reach">${lotsSVG(lots)}${R ? infraSVG(R.built.infra) : ''}${centres}</svg>
+    <div class="p-sum"><span><b>${hh}</b> homes</span><span><b>${towers}</b> towers</span>${t ? `<span><b>${t.private}</b> yard · <b>${t.rooftop}</b> roof · <b>${t.locker}</b> locker</span>` : ''}</div>
+    ${R ? '' : '<div class="p-sum diff">drop points appear when the city runs</div>'}
+    <div class="c-list" role="list" aria-label="Density centres">${p.centres.map((q, k) => `<div class="c-row ${k === selC ? 'on' : ''}" role="listitem" data-row="${k}">
+        <span class="num">${k + 1}</span>
+        <span class="step sm"><button type="button" class="rnd" data-pd="-1" data-k="${k}" aria-label="Centre ${k + 1} lower" ${locked || lvlIx(q.peak) === 0 ? 'disabled' : ''}>${ICON.minus}</button><b class="far">up to ${floorsOfPeak(q.peak)} fl.</b><button type="button" class="rnd" data-pd="1" data-k="${k}" aria-label="Centre ${k + 1} higher" ${locked || lvlIx(q.peak) === LEVELS.length - 1 ? 'disabled' : ''}>${ICON.plus}</button></span>
+        <button type="button" class="del" data-del="${k}" aria-label="Remove centre ${k + 1}" ${locked || p.centres.length <= 1 ? 'disabled' : ''}>${ICON.x}</button>
+        <span class="meter ${locked ? '' : 'live'}" data-meter="${k}" role="slider" aria-label="Centre ${k + 1} density" aria-valuemin="1" aria-valuemax="${LEVELS.length}" aria-valuenow="${lvlIx(q.peak) + 1}">${LEVELS.map((_, i) => `<i data-lv="${i}" class="${i <= lvlIx(q.peak) ? 'on' : ''}"></i>`).join('')}</span>
+      </div>`).join('')}
+      ${p.centres.length < 4 ? `<button type="button" class="add" data-add="1" ${locked ? 'disabled' : ''}>${ICON.plus} Add a centre</button>` : ''}
     </div>
-    <div class="foot"><label class="seed">Seed <input type="number" data-key="seed" value="${val('seed')}" min="1" max="99999" aria-label="Seed"></label>
-      <button type="button" class="black" data-act="apply">Apply &amp; restart</button></div>`;
-  $('l10-board').classList.toggle('open', boardOpen);
+    <span class="small hint">Drag a red dot to move it, drag its ring to change how far it reaches.</span>
+    <div class="p-legend"><span><i style="background:${KIND_FILL.house}"></i>houses</span><span><i style="background:${KIND_FILL.mid}"></i>4–8 fl.</span><span><i style="background:${KIND_FILL.tower}"></i>towers</span><span><i style="background:${KIND_FILL.park}"></i>park</span>${R ? `<span><svg viewBox="-2 -2 4 4"><path d="M-1 -1L1 1M1 -1L-1 1" stroke="${INK}" stroke-width=".5"/></svg>yard</span><span><svg viewBox="-2 -2 4 4"><rect x="-1.6" y="-1.6" width="3.2" height="3.2" fill="#fff" stroke="${INK}" stroke-width=".4"/><path d="M-.9 -.9L.9 .9M.9 -.9L-.9 .9" stroke="${INK}" stroke-width=".45"/></svg>roof</span><span><svg viewBox="-2 -2 4 4"><rect x="-1.8" y="-1.1" width="3.6" height="2.2" fill="${INK}"/></svg>locker</span>` : ''}</div>`;
 }
-$('l10-board').addEventListener('input', (e) => {
-  const k = e.target.dataset.key; if (!k) return;
-  const p = BOARD.find((f) => f.key === k); draft[k] = +e.target.value;
-  if (p) { const row = e.target.closest('.param'); row.querySelector('.val').textContent = fmtVal(p, draft[k]); const name = row.querySelector('.name'); if (!name.querySelector('.pending')) name.insertAdjacentHTML('beforeend', '<span class="tag pending">unsaved</span>'); }
-  if (k === 'radiusM') { window.__l10.radiusDraft = draft[k]; window.__l10.radiusUntil = performance.now() + 1600; }
+let drag = null, meterDrag = null;
+/** the density bar of a centre: press a segment (or drag along the bar) to set that level */
+const meterLevel = (bar, e) => { const b = bar.getBoundingClientRect(); return Math.max(0, Math.min(LEVELS.length - 1, Math.floor((e.clientX - b.left) / b.width * LEVELS.length))); };
+function setMeter(k, lv, settle) { const c = plan.centres[k]; if (!c) return; selC = k; if (c.peak !== LEVELS[lv]) { c.peak = LEVELS[lv]; if (!settle) renderPlan(); } if (settle) planChanged(); }
+$('l10-plan').addEventListener('pointerdown', (e) => { const bar = e.target.closest('[data-meter]'); if (!bar || (run && !run.done)) return; e.preventDefault(); meterDrag = { k: +bar.dataset.meter }; setMeter(meterDrag.k, meterLevel(bar, e), false); });
+window.addEventListener('pointermove', (e) => { if (!meterDrag) return; const bar = $('l10-plan').querySelector(`[data-meter="${meterDrag.k}"]`); if (bar) setMeter(meterDrag.k, meterLevel(bar, e), false); });
+window.addEventListener('pointerup', () => { if (meterDrag) { const k = meterDrag.k; meterDrag = null; setMeter(k, lvlIx(plan.centres[k]?.peak ?? 0), true); } });
+const svgPt = (svg, e) => { const r = svg.getBoundingClientRect(); return { x: -62 + (e.clientX - r.left) / r.width * 124, z: -62 + (e.clientY - r.top) / r.height * 124 }; };
+$('l10-plan').addEventListener('pointerdown', (e) => {
+  const svg = e.target.closest('#l10-plansvg'); if (!svg || (run && !run.done)) return;
+  const t = e.target;
+  const ctr = t.closest('[data-c]');
+  if (ctr) { selC = +ctr.dataset.c; drag = { k: selC, mode: 'move' }; }
+  else if (t.dataset.ring != null) { selC = +t.dataset.ring; drag = { k: selC, mode: 'size' }; }
+  else return;
+  e.preventDefault(); renderPlan();
 });
-$('l10-board').addEventListener('change', (e) => { if (e.target.dataset.key === 'radiusM') { window.__l10.radiusUntil = performance.now() + 1200; } if (e.target.dataset.key === 'seed') renderBoard(); });
+window.addEventListener('pointermove', (e) => {
+  if (!drag) return; const svg = $('l10-plansvg'); if (!svg) return;
+  const p = svgPt(svg, e), c = plan.centres[drag.k]; if (!c) return;
+  if (drag.mode === 'move') { c.x = Math.round(Math.max(-60, Math.min(60, p.x))); c.z = Math.round(Math.max(-60, Math.min(60, p.z))); }
+  else c.r = Math.round(Math.max(10, Math.min(80, Math.hypot(p.x - c.x, p.z - c.z))));
+  drag.moved = true; renderPlan();
+});
+window.addEventListener('pointerup', () => { if (drag) { const moved = drag.moved; drag = null; if (moved) planChanged(); } });
+$('l10-plan').addEventListener('click', (e) => {
+  if (run && !run.done) return;
+  const pr = e.target.closest('[data-preset]'); if (pr) { plan.centres = clonePlan(PRESETS[pr.dataset.preset].centres); selC = 0; planChanged(); return; }
+  const add = e.target.closest('[data-add]');
+  if (add && plan.centres.length < 4) { const sp = SPOTS.find((q) => plan.centres.every((c) => Math.hypot(c.x - q.x, c.z - q.z) > 34)) ?? SPOTS[plan.centres.length]; plan.centres.push({ ...sp, r: 26, peak: 2.5 }); selC = plan.centres.length - 1; planChanged(); return; }
+  const del = e.target.closest('[data-del]'); if (del && !del.disabled && plan.centres.length > 1) { plan.centres.splice(+del.dataset.del, 1); selC = Math.min(selC, plan.centres.length - 1); planChanged(); return; }
+  const pd = e.target.closest('[data-pd]'); if (pd && !pd.disabled) { const k = +pd.dataset.k, c = plan.centres[k]; selC = k; c.peak = LEVELS[Math.max(0, Math.min(LEVELS.length - 1, lvlIx(c.peak) + +pd.dataset.pd))]; planChanged(); return; }
+  const row = e.target.closest('[data-row]'); if (row) { selC = +row.dataset.row; renderPlan(); }
+});
+// hovering a row lights its centre on the plan
+$('l10-plan').addEventListener('mouseover', (e) => { const row = e.target.closest('[data-row]'); const svg = $('l10-plansvg'); if (!svg) return; svg.querySelectorAll('[data-ring]').forEach((c) => c.classList.toggle('hot', row && c.dataset.ring === row.dataset.row)); });
+/** a plan or fleet edit: redraw now; the 3D city follows once the user stops editing */
+function planChanged() {
+  store.set('l10.v31.plan', plan);
+  if (run?.done) { run = null; world = null; stage.syncInfra([], []); scoreOpen = false; renderScore(); }
+  renderPlan(); renderBoard(); renderStatus(); renderSide();
+  clearTimeout(previewTimer); previewTimer = setTimeout(() => { if (!run && mode === 'map') showPreview(); }, 350);
+}
+function showPreview() { stage.clear(); world = null; buildCity(plan); stage.syncInfra([], []); }
+
+// ---------------- right: run (big play / pause) + fleet ----------------
+let touchedFleet = false;
+const PAUSE_SVG = '<svg width="22" height="22" viewBox="0 0 22 22" aria-hidden="true"><rect x="4" y="3" width="5" height="16" rx="1.5" fill="#fff"/><rect x="13" y="3" width="5" height="16" rx="1.5" fill="#fff"/></svg>', PLAY_SVG = '<svg width="24" height="24" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4l13 8-13 8z" fill="#fff"/></svg>';
+const runText = () => {
+  const S = world?.state, live = run && !run.done;
+  return { live, playing: live && running, frac: live && S ? Math.min(1, S.t / (SHIFT_MIN * 60)) : run?.done ? 1 : 0,
+    title: run ? `Run ${run.n} · ${run.label}` : `Run ${runCount + 1} · ${planLabel(plan)}`,
+    hint: !run ? `press play to run ${planLabel(plan)} · ${SHIFT_MIN} min shift` : run.done ? 'shift over · change the plan or play again' : `${running ? 'running' : 'paused'} · ${fmtT(S?.t ?? 0)} of ${fmtT(SHIFT_MIN * 60)}` };
+};
+/** the whole right column; it is rebuilt only when its controls change (never while a click may be on its way) */
+function renderBoard() {
+  const el = $('l10-board'), { live, playing, frac, title, hint } = runText(), n = live ? run.plan.drones : plan.drones;
+  el.innerHTML = `<section class="fleetcard">
+      <div class="head"><h2><span class="stepno">2</span>Fleet</h2><span class="small">you are the operator</span></div>
+      <div class="p-row"><span class="lbl">Drones</span><span class="step lg"><button type="button" class="rnd" data-dr="-1" aria-label="One drone fewer" ${plan.drones <= 3 || live ? 'disabled' : ''}>${ICON.minus}</button><b>${n}</b><button type="button" class="rnd on" data-dr="1" aria-label="One drone more" ${plan.drones >= FLEET_MAX || live ? 'disabled' : ''}>${ICON.plus}</button></span></div>
+      <div class="dots ${live ? '' : 'live'}" role="group" aria-label="Number of drones">${Array.from({ length: FLEET_MAX }, (_, k) => `<button type="button" data-dn="${k + 1}" class="${k < n ? 'on' : ''}" aria-label="${k + 1} drones" ${live || k < 2 ? 'disabled' : ''}></button>`).join('')}</div>
+      <div class="p-row"><span class="lbl">Agent memory</span><button type="button" class="toggle" data-act="mem" aria-pressed="${plan.memory !== 'fresh'}" ${live ? 'disabled' : ''}>${plan.memory === 'fresh' ? 'Fresh' : 'Retained'}</button></div>
+      <div class="p-row"><span class="lbl">Flight trails</span><button type="button" class="toggle" data-act="trails" aria-pressed="${showTrails}">${showTrails ? 'Shown' : 'Hidden'}</button></div>
+    </section>
+    <section class="run">
+      <div class="head"><h2><span class="stepno">3</span>Run</h2><span class="small">one ${SHIFT_MIN}-minute shift</span></div>
+      <div class="play-row"><button type="button" class="play" data-act="play" aria-label="${playing ? 'Pause' : 'Play'}">${playing ? PAUSE_SVG : PLAY_SVG}</button>
+        <div class="play-txt"><b data-live="title">${esc(title)}</b><span class="small" data-live="hint">${hint}</span><div class="prog"><i data-live="bar" style="width:${(frac * 100).toFixed(1)}%"></i></div></div></div>
+      ${!run && !runs.length && !touchedFleet ? '<p class="nudge">Set the plan (1) and the fleet (2) first, then press play.</p>' : ''}
+      <div class="p-row"><span class="lbl">Speed</span><span class="seg" role="group" aria-label="Speed">${SPEEDS.map((v, i) => `<button type="button" data-speed="${i}" aria-pressed="${i === speedIx}">${v}×</button>`).join('')}</span></div>
+      <div class="runbtns"><button type="button" class="pill" data-act="skip">${run?.done ? 'Open the report' : 'Skip to results'}</button>${live ? '<button type="button" class="pill" data-act="stop">Stop</button>' : ''}</div>
+    </section>`;
+}
+/** while a run plays only the clock, the text and the bar change: no rebuild, so the pause button always takes the click */
+function tickBoard() {
+  const el = $('l10-board'), { frac, title, hint } = runText(), q = (k) => el.querySelector(`[data-live="${k}"]`);
+  if (q('title')) q('title').textContent = title; if (q('hint')) q('hint').textContent = hint; if (q('bar')) q('bar').style.width = `${(frac * 100).toFixed(1)}%`;
+}
 $('l10-board').addEventListener('click', (e) => {
-  const pr = e.target.closest('[data-preset]'); if (pr) { draft.preset = pr.dataset.preset; renderBoard(); return; }
-  const mm = e.target.closest('[data-mem]'); if (mm) { draft.memory = mm.dataset.mem; renderBoard(); return; }
+  const sp = e.target.closest('[data-speed]'); if (sp) { speedIx = +sp.dataset.speed; renderBoard(); return; }
+  const dr = e.target.closest('[data-dr]'); if (dr && !dr.disabled) { touchedFleet = true; plan.drones = Math.max(3, Math.min(FLEET_MAX, plan.drones + +dr.dataset.dr)); planChanged(); return; }
+  const dn = e.target.closest('[data-dn]'); if (dn && !dn.disabled) { touchedFleet = true; plan.drones = Math.max(3, Math.min(FLEET_MAX, +dn.dataset.dn)); planChanged(); return; }
   const a = e.target.closest('[data-act]')?.dataset.act; if (!a) return;
-  if (a === 'run') { running = !running; renderBoard(); }
-  if (a === 'speed') { speedIx = (speedIx + 1) % SPEEDS.length; renderBoard(); }
-  if (a === 'fold') { boardOpen = !boardOpen; boardTouched = true; renderBoard(); }
-  if (a === 'reset') restart('Run restarted with the applied settings.');
-  if (a === 'apply') { settings = { ...settings, ...draft, seed: Math.max(1, Math.floor(draft.seed ?? settings.seed)) }; draft = {}; window.__l10.radiusDraft = null; store.set('l10.v2.settings', settings); restart('Applied. The city and the run were rebuilt.'); }
+  if (a === 'play') { if (!run || run.done) startRun(); else { running = !running; renderBoard(); } }
+  if (a === 'skip') { if (run?.done) { scoreOpen = true; renderScore(); } else { if (!run) startRun(); finishInstantly(); } }
+  if (a === 'stop') { stage.syncInfra([], []); run = null; running = false; world = null; stage.clear(); toast('Run stopped.'); renderPlan(); renderBoard(); renderSide(); renderStatus(); }
+  if (a === 'mem') { touchedFleet = true; plan.memory = plan.memory === 'fresh' ? 'retained' : 'fresh'; planChanged(); }
+  if (a === 'trails') { showTrails = !showTrails; renderBoard(); }
 });
-function restart(msg) {
-  toast(settings.preset !== (builtKey.split(':')[0]) ? 'Building the city…' : 'Restarting…');
-  setTimeout(() => { startRun(); toast(msg); }, 30);
+// hovering a drone dot previews that fleet size
+$('l10-board').addEventListener('mouseover', (e) => { const dn = e.target.closest('[data-dn]'); const dots = $('l10-board').querySelector('.dots'); if (!dots) return; const k = dn && !dn.disabled ? +dn.dataset.dn : 0; dots.querySelectorAll('[data-dn]').forEach((b) => b.classList.toggle('pre', k > 0 && +b.dataset.dn <= k)); });
+$('l10-board').addEventListener('mouseleave', () => $('l10-board').querySelectorAll('.dots .pre').forEach((b) => b.classList.remove('pre')));
+
+// ---------------- a run: one city, one 10-minute shift ----------------
+function startRun() {
+  if (plan.memory === 'fresh') for (const k of Object.keys(memory)) delete memory[k];
+  const p = clonePlan(plan); stage.clear(); const b = buildCity(p);
+  const sig = planSig(p), same = lastOfPlan.get(sig) ?? null;
+  run = { n: ++runCount, plan: p, label: planLabel(p), built: b, world: makeWorld(b, p), card: null, done: false, sameAs: same };
+  lastOfPlan.set(sig, run.n);
+  revealInfra(b.infra);
+  world = run.world; running = true; logSig = ''; scoreOpen = false; renderScore();
+  if (mode !== 'map') setMode('map');
+  toast(`Run ${run.n} · ${run.label}: ${b.infra.stats.households} homes, ${world.state.drones.length} drones`);
+  renderPlan(); renderBoard(); renderSide(); renderStatus();
+}
+function finishInstantly() {
+  if (!run || run.done) return;
+  run.world.run(SHIFT_MIN * 60 + 0.5); completeRun();
+}
+function completeRun() {
+  run.card = run.world.scorecard(); run.done = true; running = false; store.set('l10.v3.memory', memory);
+  runs.push(run); while (runs.length > KEEP_RUNS) runs.shift(); memIx = runs.length - 1;
+  scoreOpen = true; renderScore(); renderPlan(); renderBoard(); renderStatus();
+  toast(`Run ${run.n} done: here is the report.`);
 }
 
-// ---------------- side panel: To resolve (map / monitor) · console (scene) ----------------
-const mmss = (t) => `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, '0')}`;
-function rowHTML(e) {
-  const auto = e.status === 'auto', waited = world.state.t - e.opened;
-  return `<button type="button" class="item ${TIER_CLS[e.tier]}${auto ? ' auto' : ''}" data-open="${e.drone}" data-ev="${e.id}"><span class="tdot" style="background:${TIER_COLOR[e.tier]}">${e.tier}</span>
-    <span style="min-width:0;flex:1"><b>${esc(e.drone)} · ${esc(TITLE[e.type])}${e.urgent ? '<span class="urg">URGENT</span>' : ''}</b>
-    <span class="small">${auto ? 'Handled automatically · no action needed' : e.clearNow ? 'Looks clear now · tap to continue' : 'On hold · waiting for you'}</span></span>
-    <span class="when">${auto ? 'AUTO' : mmss(waited)}</span></button>`;
-}
+// ---------------- Map: live log, status, overlay ----------------
+const LOG_CODES = new Set(['EVENT', 'ADAPT', 'RULE', 'ABORT', 'DELIVERED', 'PARADE', 'SEPARATION']);
 function renderSide() {
-  if (!world) return;
-  const el = $('l10-side');
-  if (mode === 'scene') { renderConsole(true); return; }
-  const q = world.queue(), c = counts();
-  const sig = q.map((e) => `${e.id}${e.status}${e.clearNow ? 1 : 0}`).join();
-  if (sig !== sideSig || !el.querySelector('.list')) {
-    sideSig = sig;
-    el.innerHTML = `<div style="display:flex;justify-content:space-between;align-items:baseline"><h2>To resolve</h2><span class="small">tier, then longest waiting</span></div>
-      <div class="tabs"><a class="t1">① Critical <span>${c.open[1]}</span></a><a class="t2">② Urgent <span>${c.open[2]}</span></a><a class="t3">③ Can wait <span>${c.open[3]}</span></a></div>
-      <div class="list">${q.length ? q.map(rowHTML).join('') : '<p class="small" style="padding:6px 2px">Nothing to resolve. Drones are working.</p>'}</div>`;
-  } else {
-    el.querySelectorAll('.tabs a span').forEach((s, i) => { s.textContent = c.open[i + 1]; });
-    for (const e of q) { const row = el.querySelector(`[data-ev="${e.id}"]`); if (row && e.status === 'open') row.querySelector('.when').textContent = mmss(world.state.t - e.opened); }
-  }
+  const el = $('l10-side'); if (!world) { logSig = ''; el.innerHTML = '<h2>What the drones did</h2><p class="small">Press play: the drones start flying and every rule they use shows up here.</p>'; return; }
+  const S = world.state, items = S.log.filter((e) => LOG_CODES.has(e.code)).slice(-40).reverse();
+  const sig = `${items.length}:${items[0]?.t}`; if (sig === logSig) return; logSig = sig;
+  const evType = (e) => (e.eventId ? S.events.find((x) => x.id === e.eventId)?.type : null);
+  el.innerHTML = `<div style="display:flex;justify-content:space-between;align-items:baseline"><h2>What the drones did</h2><span class="small">rules, no operator</span></div>
+    <div class="log">${items.length ? items.map((e) => { const t = evType(e); return `<button type="button" class="le" data-drone="${e.drone ?? ''}"><span class="t">${e.time}</span>${t ? evIcon(t, 18) : `<span class="evi" style="background:${e.code === 'DELIVERED' ? INK : LIGHT};width:18px;height:18px"></span>`}<span><b>${esc(e.drone ?? '')}</b> ${esc(e.text)}</span></button>`; }).join('') : '<p class="small">Nothing yet. The first drones are leaving the hub.</p>'}</div>`;
 }
-// one plain sentence: what happened, and what the drone did about it
-const GONE = { ped: 'The person has walked away from the drop spot.', dog: 'The dog has left the drop spot.', car: 'The car has driven off the pad.', pigeon: 'The flock has passed.', occluded: 'The confetti has settled.', gust: 'The gust has passed.', nofly: 'The no-fly zone has been lifted.' };
-function whatHappened(d, ev) {
-  if (ev.clearNow && GONE[ev.type]) return GONE[ev.type];
-  const S = world.state, T = d.target ?? d.order?.addr;
-  switch (ev.type) {
-    case 'ped': case 'dog': { const a = [...S.agents.peds, ...S.agents.dogs].filter((x) => (ev.type === 'dog') === (x.kind === 'dog')).sort((x, y) => dist(x, T) - dist(y, T))[0]; const m = a ? `${(dist(a, T) * SCALE_M).toFixed(0)} m` : 'close';
-      return `${ev.type === 'dog' ? 'A dog is' : 'Someone is'} ${m} from the drop spot.`; }
-    case 'conflict': { const o = world.droneOf(ev.with); return `${o.id} needs the same airspace (${ev.kind2}).`; }
-    case 'nofly': return 'A temporary no-fly zone opened on the route.';
-    case 'gust': return `A ${(world.activeGust()?.v ?? 12).toFixed(0)} m/s gust is pushing toward a tall building.`;
-    case 'pigeon': return 'A pigeon flock is in the flight path.';
-    case 'occluded': return 'Parade confetti hides the drop spot from the sensor.';
-    case 'car': return 'A car is parked on the delivery pad.';
-    case 'silent': return `The customer has not answered for ${mmss(S.t - (d.confirmStart ?? S.t))}. After 5:00 the drone gives up and flies home.`;
-  }
-  return '';
-}
-const cap = (t) => (t ? t[0].toUpperCase() + t.slice(1) : '');
-function renderConsole(force) {
-  const el = $('l10-side'), d = sel && world ? world.droneOf(sel) : null; if (!d) return;
-  const S = world.state, ev = d.event && ['open', 'auto', 'acknowledged'].includes(d.event.status) ? d.event : null;
-  const live = ev && (ev.status === 'open' || (ev.status === 'auto' && !ev.option));
-  const sig = [d.phase, ev?.id, ev?.status, ev?.option, ev?.clearNow, d.order?.id, S.done].join('|');
-  if (!force && sig === consoleSig) { const w = $('l10-waited'); if (w && ev?.status === 'open') w.textContent = mmss(S.t - ev.opened); return; }
-  consoleSig = sig;
-  const head = `<div class="c-head"><div><h2>${esc(d.id)} · ${esc(phaseText(d))}</h2><span class="small">${esc(orderLine(d))}</span></div>
-      ${ev ? `<span class="tchip" style="background:${TIER_COLOR[ev.tier]}">${ev.tier} · ${esc(TIER_NAME[ev.tier])}</span>` : `<span class="chip ${d.order ? 'green' : 'grey'}">${d.order ? 'Normal' : 'Idle'}</span>`}</div>`;
-  if (!ev) {
-    el.innerHTML = `<div id="l10-console">${head}<p class="c-note">${d.order ? 'No problem. Nothing to do.' : 'Waiting at the hub for the next order.'}</p>
-      ${d.order && !['return', 'land', 'idle'].includes(d.phase) ? '<div class="opts"><button type="button" class="pill wide" data-cmd="return">Return to hub</button></div>' : ''}</div>`;
-    return;
-  }
-  const status = ev.status === 'auto' ? (ev.option ? 'Override sent.' : 'Handled automatically. It continues by itself when it is safe. You can still change it:')
-    : ev.status === 'acknowledged' ? 'You chose to wait. It continues by itself when it is clear.'
-    : ev.clearNow ? 'It looks clear now. The drone is still on hold until you decide.' : 'On hold until you decide.';
-  const opts = live ? ev.options.filter((o) => !(ev.status === 'auto' && ['wait', 'rule'].includes(o.id))).map((o) => {
-    const label = ev.clearNow && o.id === 'wait' ? 'Continue (it is clear)' : o.label;
-    return `<button type="button" class="${o.primary && ev.status === 'open' ? 'black wide' : 'pill'}" data-resolve="${ev.id}" data-opt="${o.id}">${esc(label)}</button>`;
-  }).join('') : '';
-  el.innerHTML = `<div id="l10-console">${head}
-    <div class="evcard t${ev.tier}"><b>${esc(TITLE[ev.type])}${ev.urgent ? ' <span class="urg">URGENT ORDER</span>' : ''}</b>
-      <p>${esc(whatHappened(d, ev))}${ev.clearNow ? '' : ` ${esc(cap(ev.safeAction ?? ''))}.`}</p>
-      <span class="small">${esc(status)}${ev.status === 'open' ? ` · waiting <b id="l10-waited">${mmss(S.t - ev.opened)}</b>` : ''}</span></div>
-    ${opts ? `<div class="opts">${opts}</div>` : ''}</div>`;
-}
-$('l10-side').addEventListener('click', (e) => {
-  const rs = e.target.closest('[data-resolve]'); if (rs) { world.resolve(rs.dataset.resolve, rs.dataset.opt); consoleSig = ''; sideSig = ''; renderConsole(true); return; }
-  const open = e.target.closest('[data-open]'); if (open) { setMode('scene', open.dataset.open); return; }
-  const c = e.target.closest('[data-cmd]'); if (c) { world.command(sel, c.dataset.cmd); consoleSig = ''; renderConsole(true); }
-});
-
-// ---------------- status bar ----------------
 function renderStatus() {
-  if (!world) return; const c = counts(), S = world.state;
-  $('l10-status').innerHTML = `<span>Shift <b>${fmtT(S.t)}</b><i>/ ${fmtT(world.shiftS)}</i></span><span>Delivered <b>${c.delivered}</b><i>${c.aborted} aborted</i></span><span>In flight <b>${c.inflight}</b>/9</span>
-    <span><i class="tdot s" style="background:${TIER_COLOR[1]}">1</i><b>${c.open[1]}</b></span><span><i class="tdot s" style="background:${TIER_COLOR[2]}">2</i><b>${c.open[2]}</b></span><span><i class="tdot s" style="background:${TIER_COLOR[3]}">3</i><b>${c.open[3]}</b></span>
-    <span>On hold <b>${c.onHold}</b></span><span>Run <b>${runNo}</b></span><span><a href="#" data-score="1">${S.done ? 'Shift report' : 'Report'}</a></span>`;
+  $('l10-status').hidden = !world; if (!world) return;
+  const S = world.state, c = world.scorecard();
+  $('l10-status').innerHTML = `<span>Run <b>${run?.n ?? '—'}</b><i>${esc(run?.label ?? '')}</i></span><span>Shift <b>${fmtT(S.t)}</b><i>/ ${fmtT(SHIFT_MIN * 60)}</i></span><span>Homes <b>${c.households}</b></span><span>Orders <b>${c.received}</b></span>
+    <span>In residents' hands <b>${c.handedN}</b></span><span>In flight <b>${S.drones.filter((d) => d.order).length}</b>/${S.drones.length}</span><span>Events <b>${c.eventsTotal}</b></span>${runs.length ? '<span><a href="#" data-score="1">Report</a></span>' : ''}`;
 }
 $('l10-status').addEventListener('click', (e) => { if (e.target.closest('[data-score]')) { e.preventDefault(); scoreOpen = true; renderScore(); } });
-
-// ---------------- shift report: drawn, not written ----------------
-const SETTING_LABEL = { preset: 'City', orders: 'Orders', urgentPct: 'Urgent %', radiusM: 'Radius m', flocks: 'Flocks', pedestrians: 'Pedestrians', dogs: 'Dogs', replyPct: 'Reply %', gustPerMin: 'Gust /min', memory: 'Memory', seed: 'Seed', shiftMin: 'Shift min' };
-const PRESET_LABEL = Object.fromEntries(PRESETS.map((p) => [p.id, p.label]));
-const fmtN = (v, u = '') => (v == null ? '—' : `${v}${u}`);
-const INK = '#141414', MUTED = '#6E6C69', LIGHT = '#D9D5CD', SURF = '#F6F4EF';
-// small line pictograms (24×24, stroke = currentColor)
-const ICON = {
-  city: '<path d="M3 21V9l5-3v15M8 21V4l6 3v14M14 21v-9l7 2v7M2 21h20"/>', orders: '<path d="M4 8l8-4 8 4v9l-8 4-8-4z M4 8l8 4 8-4 M12 12v9"/>', urgent: '<path d="M12 3v11 M12 18.5v.5"/><circle cx="12" cy="12" r="10"/>',
-  radius: '<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="1.5"/><path d="M12 12h9"/>', flocks: '<path d="M2 10c3-3 5-3 7 0 2-3 4-3 7 0 M9 17c2-2 3.5-2 5 0 2-2 3.5-2 5 0"/>',
-  pedestrians: '<circle cx="12" cy="4.5" r="2"/><path d="M12 7v7l-3 7 M12 14l3 7 M8 11l4-3 4 3"/>', dogs: '<path d="M4 13h11l3-4h2v3l-2 2v6 M6 13v7 M15 13v7 M4 13l-1-3"/>',
-  replyPct: '<path d="M4 5h16v10H9l-5 4z"/>', gustPerMin: '<path d="M3 9h11a3 3 0 1 0-3-3 M3 14h15a3 3 0 1 1-3 3 M3 19h7"/>', memory: '<path d="M6 4h12v16H6z M9 8h6 M9 12h6 M9 16h3"/>', shiftMin: '<circle cx="12" cy="13" r="8"/><path d="M12 9v4l3 2 M9 2h6"/>',
-};
-const icon = (k) => `<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">${ICON[k]}</svg>`;
-const STATE = [['w', 'At the drop spot', INK], ['f', 'Flying', '#8E8B85'], ['p', 'At the shop', '#B9B5AE'], ['r', 'Going home', LIGHT], ['h', 'On hold for you', TIER_COLOR[2]], ['a', 'Critical, handled', TIER_COLOR[1]], ['i', 'At the hub', '#EEEBE4']];
-const STATE_OF = Object.fromEntries(STATE.map(([k, l, c]) => [k, { l, c }]));
-
-function conditionsHTML(st) {
-  const items = [['city', PRESET_LABEL[st.preset] ?? st.preset], ['orders', `${st.orders} / 10 min`], ['urgent', `${st.urgentPct}% urgent`], ['radius', `${st.radiusM} m`], ['flocks', `${st.flocks} flocks`], ['pedestrians', `${st.pedestrians} people`], ['dogs', `${st.dogs} dogs`], ['replyPct', `${st.replyPct}% reply`], ['gustPerMin', `${st.gustPerMin} gusts/min`], ['memory', st.memory === 'fresh' ? 'Fresh memory' : 'Retained memory'], ['shiftMin', `${st.shiftMin ?? 10} min shift`]];
-  return `<div class="rp-cond">${items.map(([k, t]) => `<span title="${esc(SETTING_LABEL[k] ?? k)}">${icon(k)}${esc(t)}</span>`).join('')}</div>`;
-}
-function donutSVG(c) {
-  const parts = [['Delivered', c.deliveredN, INK], ['At backup spot', c.deliveredAltN, MUTED], ['Aborted', c.abortedN, TIER_COLOR[1]], ['Not finished', c.unfinished, LIGHT]].filter((p) => p[1] > 0);
-  const tot = Math.max(1, c.received), R = 52, r = 34, cx = 64, cy = 64; let a0 = -Math.PI / 2;
-  const arcs = parts.map(([l, n, col]) => {
-    const a1 = a0 + n / tot * Math.PI * 2, big = a1 - a0 > Math.PI ? 1 : 0, P = (ang, rad) => `${(cx + Math.cos(ang) * rad).toFixed(2)},${(cy + Math.sin(ang) * rad).toFixed(2)}`;
-    const d = parts.length === 1 ? `M${cx - R},${cy}a${R},${R} 0 1,0 ${2 * R},0a${R},${R} 0 1,0 ${-2 * R},0M${cx - r},${cy}a${r},${r} 0 1,1 ${2 * r},0a${r},${r} 0 1,1 ${-2 * r},0` : `M${P(a0, R)}A${R},${R} 0 ${big} 1 ${P(a1, R)}L${P(a1, r)}A${r},${r} 0 ${big} 0 ${P(a0, r)}Z`;
-    a0 = a1; return `<path d="${d}" fill="${col}" fill-rule="evenodd" stroke="${SURF}" stroke-width="2"><title>${l}: ${n}</title></path>`;
-  }).join('');
-  const pct = Math.round((c.deliveredN + c.deliveredAltN) / tot * 100);
-  return `<div class="rp-donut"><svg viewBox="0 0 128 128" role="img" aria-label="Outcome of ${c.received} orders">${arcs}<text x="64" y="62" text-anchor="middle" class="big">${pct}%</text><text x="64" y="78" text-anchor="middle" class="sm">delivered</text></svg>
-    <ul>${[['Delivered', c.deliveredN, INK], ['At backup spot', c.deliveredAltN, MUTED], ['Aborted', c.abortedN, TIER_COLOR[1], c.unreachable ? `${c.unreachable} customer unreachable` : ''], ['Not finished', c.unfinished, LIGHT, 'still in the queue or in the air']].map(([l, n, col, sub]) => `<li><i style="background:${col}"></i><b>${n}</b> ${l}${sub ? `<span>${esc(sub)}</span>` : ''}</li>`).join('')}<li class="tot">${c.received} orders received</li></ul></div>`;
-}
-function mapSVG(S, settingsUsed) {
-  const obs = cityData?.obstacles ?? [], tiles = cityData?.tiles ?? [], ext = 62, hMax = Math.max(1, ...obs.map((o) => o.h));
-  const tileR = tiles.map((t) => `<rect x="${t.cx - 5.85}" y="${t.cz - 5.85}" width="11.7" height="11.7" fill="#EFECE5"/>`).join('');
-  const bld = obs.map((o) => `<rect x="${o.x0.toFixed(1)}" y="${o.z0.toFixed(1)}" width="${(o.x1 - o.x0).toFixed(1)}" height="${(o.z1 - o.z0).toFixed(1)}" fill="${INK}" fill-opacity="${(0.18 + 0.6 * o.h / hMax).toFixed(2)}"><title>${esc(o.name ?? o.id)} · ${Math.round(o.h * SCALE_M)} m</title></rect>`).join('');
-  const tracks = (S.tracks ?? []).map((tr) => { let d = '', pen = false; for (const p of tr) { if (!p) { pen = false; continue; } d += `${pen ? 'L' : 'M'}${p[0]},${p[1]}`; pen = true; } return d ? `<path d="${d}" fill="none" stroke="${INK}" stroke-opacity=".28" stroke-width=".35" stroke-linejoin="round"/>` : ''; }).join('');
-  const rad = (settingsUsed.radiusM ?? 200) / SCALE_M;
-  const dots = S.events.map((e) => `<circle cx="${e.pos.x.toFixed(1)}" cy="${e.pos.z.toFixed(1)}" r="1.5" fill="${TIER_COLOR[e.tier]}" stroke="${SURF}" stroke-width=".5"><title>${fmtT(e.opened)} · ${esc(e.drone)} · ${esc(TITLE[e.type])}</title></circle>`).join('');
-  return `<svg class="rp-map" viewBox="${-ext} ${-ext} ${ext * 2} ${ext * 2}" role="img" aria-label="Routes and incidents">${tileR}${bld}<circle cx="0" cy="0" r="${rad}" fill="none" stroke="${TIER_COLOR[1]}" stroke-width=".5" stroke-dasharray="2 1.5"/>${tracks}<rect x="-2" y="-2" width="4" height="4" fill="${SURF}" stroke="${INK}" stroke-width=".6"><title>Hub</title></rect>${dots}</svg>`;
-}
-function eventsHTML(card) {
-  const types = Object.entries(card.byType ?? {}).sort((a, b) => b[1] - a[1]), max = Math.max(1, ...types.map((t) => t[1]));
-  const TIERS = { ped: 1, conflict: 1, nofly: 1, gust: 1, dog: 2, pigeon: 2, occluded: 2, car: 3, silent: 3 };
-  return `<div class="rp-bars">${types.map(([k, n]) => `<div class="row" title="${esc(TITLE[k])}: ${n}"><span class="lab">${esc(TITLE[k])}</span><span class="track"><i style="width:${n / max * 100}%;background:${TIER_COLOR[TIERS[k]]}"></i></span><b>${n}</b></div>`).join('')}</div>
-    <div class="rp-legend">${[1, 2, 3].map((t) => `<span><i style="background:${TIER_COLOR[t]}"></i>${t} ${TIER_NAME[t]}</span>`).join('')}</div>`;
-}
-function ganttSVG(S) {
-  const rows = S.gantt ?? [], T = Math.max(1, ...rows.map((r) => r.length)), W = 600, RH = 14, G = 4, LW = 34, H = rows.length * (RH + G);
-  const bars = rows.map((r, i) => { let out = '', k = 0; while (k < r.length) { let j = k; while (j < r.length && r[j] === r[k]) j++; const st = STATE_OF[r[k]] ?? STATE_OF.i; out += `<rect x="${(LW + k / T * (W - LW)).toFixed(2)}" y="${i * (RH + G)}" width="${Math.max(0.6, (j - k) / T * (W - LW)).toFixed(2)}" height="${RH}" fill="${st.c}"${r[k] === 'a' ? ' class="hatch"' : ''}><title>${S.drones[i].id} · ${fmtT(k)}–${fmtT(j)} · ${st.l}</title></rect>`; k = j; } return `<text x="0" y="${i * (RH + G) + RH - 3}" class="id">${S.drones[i].id}</text>${out}`; }).join('');
-  const ticks = [0, 0.25, 0.5, 0.75, 1].map((f) => `<text x="${LW + f * (W - LW)}" y="${H + 12}" class="tick" text-anchor="${f === 0 ? 'start' : f === 1 ? 'end' : 'middle'}">${fmtT(f * T)}</text>`).join('');
-  return `<svg class="rp-gantt" viewBox="0 0 ${W} ${H + 16}" role="img" aria-label="What each drone did over the shift">${bars}${ticks}</svg>
-    <div class="rp-legend">${STATE.map(([k, l, c]) => `<span><i style="background:${c}"${k === 'a' ? ' class="hatch"' : ''}></i>${l}</span>`).join('')}</div>`;
-}
-const arrow = (cur, prev, better) => { if (prev == null || cur == null || cur === prev) return ''; const up = cur > prev, good = better > 0 ? up : !up; return `<em class="${good ? 'good' : 'bad'}">${up ? '▲' : '▼'} ${Math.abs(+(cur - prev).toFixed(1))}</em>`; };
-function renderScore() {
-  const el = $('l10-score'); el.hidden = !scoreOpen; if (!scoreOpen || !world) return;
-  const S = world.state, c = world.scorecard(), st = lastSettings ?? settings, prev = runs[0]?.card ?? null, ended = S.done;
-  const delPct = (x) => (x ? Math.round(((x.deliveredN ?? 0) + (x.deliveredAltN ?? 0)) / Math.max(1, x.received ?? x.orders ?? 1) * 100) : null);
-  const hero = [
-    ['Delivered', delPct(c), '%', delPct(prev), 1], ['Two-drone conflicts', c.conflicts, '', prev?.conflicts, -1], ['Events', c.eventsTotal, '', prev?.eventsTotal, -1],
-    ['Avg wait for you', c.wait[2] ?? c.wait[3], ' s', prev?.wait?.[2] ?? prev?.wait?.[3], -1], ['Fleet time on hold', c.holdSharePct, '%', prev?.holdSharePct, -1], ['Score', c.score, '', prev?.score, 1],
-  ];
-  el.innerHTML = `<div class="sc-head"><div><h2>Shift report · run ${runNo}</h2><span class="small">${ended ? `Shift over · ${fmtT(c.time)}` : `Live · ${fmtT(c.time)} of ${fmtT((st.shiftMin ?? 10) * 60)}`} · seed ${st.seed}${prev ? ` · ▲▼ compared with run ${runs[0].n}` : ''}</span></div><button type="button" class="pill" data-sc="close">Close</button></div>
-    ${conditionsHTML(st)}
-    <div class="rp-hero">${hero.map(([l, v, u, pv, b]) => `<div><b>${fmtN(v, u)}</b><span>${l}</span>${arrow(v, pv, b)}</div>`).join('')}</div>
-    <div class="rp-grid">
-      <section><h3>Orders</h3>${donutSVG(c)}</section>
-      <section><h3>Where they flew, where things happened</h3>${mapSVG(S, st)}<div class="rp-legend"><span><i style="background:${TIER_COLOR[1]};border-radius:50%"></i>incident (tier colour)</span><span><i class="dash"></i>delivery radius</span></div></section>
-      <section><h3>What happened</h3>${eventsHTML(c)}<p class="small">Critical events handled by the drones themselves: <b>${c.autoHandled}</b>${c.closestTier1M != null ? ` · closest approach ${c.closestTier1M} m` : ''}. Longest anyone waited for you: <b>${fmtN(c.longestWaitS, ' s')}</b>.</p></section>
-    </div>
-    <section><h3>The nine drones over the shift</h3>${ganttSVG(S)}</section>
-    <div class="sc-foot"><button type="button" class="black" data-sc="again">${ended ? 'Start the next shift' : 'Restart the shift'}</button><button type="button" class="pill" data-sc="close">Close</button></div>`;
-}
-$('l10-score').addEventListener('click', (e) => {
-  const a = e.target.closest('[data-sc]')?.dataset.sc; if (!a) return;
-  if (a === 'close') { scoreOpen = false; renderScore(); } if (a === 'again') restart('New shift started.');
-});
-
-// ---------------- monitor wall: nine drone cameras ----------------
-const wall = $('l10-wall');
-wall.innerHTML = Array.from({ length: 9 }, (_, i) => `<button type="button" class="cell" data-open="D-0${i + 1}" aria-label="Open drone D-0${i + 1}">
-  <canvas width="480" height="300"></canvas><span class="cam"><span class="dot bg-red" style="width:6px;height:6px"></span>CAM-D-0${i + 1}</span><span class="bang"></span><span class="rot" role="button" tabindex="0" title="Change the view angle">⟳</span>
-  <span class="strip"><b>D-0${i + 1}</b><span class="what"></span><span class="chip"></span></span></button>`).join('');
-const cells = [...wall.querySelectorAll('.cell')].map((el, i) => ({ el, id: `D-0${i + 1}`, ctx: el.querySelector('canvas').getContext('2d'), bang: el.querySelector('.bang'), what: el.querySelector('.what'), chip: el.querySelector('.chip') }));
-function sizeCells() { for (const c of cells) { const r = c.el.getBoundingClientRect(); if (r.width > 10) { c.ctx.canvas.width = Math.round(r.width); c.ctx.canvas.height = Math.round(r.height); } } }
-new ResizeObserver(sizeCells).observe(wall);
-wall.addEventListener('click', (e) => {
-  const rot = e.target.closest('.rot'); if (rot) { e.stopPropagation(); const id = rot.closest('[data-open]').dataset.open; viewIx[id] = ((viewIx[id] ?? 0) + 1) % 4; return; }
-  const b = e.target.closest('[data-open]'); if (b) setMode('scene', b.dataset.open);
-});
-
-// ---------------- map: drone markers, routes, incident dots, delivery radius ----------------
-const frames = $('l10-frames');
-frames.innerHTML = Array.from({ length: 9 }, (_, i) => `<button type="button" data-open="D-0${i + 1}" aria-label="Open drone D-0${i + 1}" hidden><span></span></button>`).join('');   // warning labels only: shown while a drone has an open event
-frames.addEventListener('click', (e) => { const b = e.target.closest('[data-open]'); if (b) setMode('scene', b.dataset.open); });
 const fx = $('l10-mapfx'), fxg = fx.getContext('2d');
 function drawMap() {
   const canvas = city.renderer.domElement, r = canvas.getBoundingClientRect(), W = window.innerWidth, H = window.innerHeight;
   if (fx.width !== W || fx.height !== H) { fx.width = W; fx.height = H; }
-  fxg.clearRect(0, 0, W, H);
+  fxg.clearRect(0, 0, W, H); if (!world) return;
   const P = (x, z, y) => { const p = stage.projectWith(city.camera, { x, z, y }, r.width, r.height); return { x: r.left + p.x, y: r.top + p.y }; };
   const S = world.state, t = performance.now() / 1000;
-  // delivery radius: a green circle around the hub that only shows while the radius is being adjusted; otherwise fully transparent
-  const L = window.__l10, left = (L.radiusUntil ?? 0) - performance.now();
-  if (left > 0 && L.radiusDraft != null) {
-    const a = Math.min(1, left / 500), radiusU = L.radiusDraft / SCALE_M;
-    fxg.save(); fxg.globalAlpha = a; fxg.lineWidth = 2.5; fxg.strokeStyle = '#2E9A57'; fxg.fillStyle = 'rgba(46,154,87,.10)'; fxg.beginPath();
-    for (let i = 0; i <= 96; i++) { const q = i / 96 * Math.PI * 2, p = P(HUB.x + Math.cos(q) * radiusU, HUB.z + Math.sin(q) * radiusU, 0.5); i ? fxg.lineTo(p.x, p.y) : fxg.moveTo(p.x, p.y); }
-    fxg.closePath(); fxg.fill(); fxg.stroke();
-    const hubP = P(HUB.x, HUB.z, 0.5); fxg.fillStyle = '#2E9A57'; fxg.font = '600 12px Inter, sans-serif'; fxg.fillText(`${L.radiusDraft} m`, hubP.x + 8, hubP.y - 10); fxg.restore();
+  for (const e of S.events.slice(-150)) {
+    const p = P(e.pos.x, e.pos.z, 0.5), live = !['resolved', 'cleared', 'closed', 'timeout'].includes(e.status) && S.t - e.opened < 40, col = TIER_COLOR[e.tier], rad = live ? 7 : 4.5;
+    if (live) { const k = (t * 1.6) % 1; fxg.strokeStyle = col; fxg.globalAlpha = 1 - k; fxg.lineWidth = 2; fxg.beginPath(); fxg.arc(p.x, p.y, rad + 4 + k * 14, 0, 7); fxg.stroke(); fxg.globalAlpha = 1; }
+    fxg.globalAlpha = live ? 1 : 0.65; fxg.fillStyle = col; fxg.strokeStyle = '#fff'; fxg.lineWidth = 1.5; fxg.beginPath(); fxg.arc(p.x, p.y, rad, 0, 7); fxg.fill(); fxg.stroke(); fxg.globalAlpha = 1;
   }
-  // incident dots: where each incident happened; colour follows the tier
-  for (const e of S.events.slice(-120)) {
-    const p = P(e.pos.x, e.pos.z, 0.5), live = e.status === 'open' || e.status === 'auto', col = TIER_COLOR[e.tier], rad = live ? 7 : 4.5;
-    if (live && e.tier === 1) { const k = (t * 1.6) % 1; fxg.strokeStyle = col; fxg.globalAlpha = 1 - k; fxg.lineWidth = 2; fxg.beginPath(); fxg.arc(p.x, p.y, rad + 4 + k * 14, 0, 7); fxg.stroke(); fxg.globalAlpha = 1; }
-    fxg.globalAlpha = live ? 1 : 0.7; fxg.fillStyle = col; fxg.strokeStyle = '#fff'; fxg.lineWidth = 1.5; fxg.beginPath(); fxg.arc(p.x, p.y, rad, 0, 7); fxg.fill(); fxg.stroke(); fxg.globalAlpha = 1;
-  }
-  // warning labels: only a drone with an open event gets one (colour = tier); idle and normal drones carry no marker
-  [...frames.children].forEach((b, i) => {
-    const d = S.drones[i], ev = ['open', 'auto'].includes(d.event?.status) ? d.event : null;
-    if (!ev) { if (!b.hidden) b.hidden = true; return; }
-    if (b.hidden) b.hidden = false;
-    const p = P(d.x, d.z, d.y); b.style.left = `${p.x + 14}px`; b.style.top = `${p.y - 14}px`;
-    const cls = `t${ev.tier}${ev.tier === 1 ? ' flash' : ''}`; if (b.className !== cls) b.className = cls;
-    if (b.firstChild.textContent !== '!') b.firstChild.textContent = '!'; b.title = `${d.id} · ${TITLE[ev.type]}`;
-  });
 }
 
-// ---------------- zoomed scene: overlay labels + timeline ----------------
+// ---------------- drop points: they pop into the 3D city when it runs (stage.js draws and animates them) ----------------
+function revealInfra(infra) { stage.syncInfra(infra.points, infra.hubs, { pop: true }); }
+
+// ---------------- Memory: a finished run on the plan (left) + a zoomed replay (right) ----------------
+const memFocus = new Set();   // event types highlighted on the Memory plan
+function renderMemory() {
+  const el = $('l10-memory');
+  if (!runs.length) { el.innerHTML = '<div class="p-head"><div><h2>Memory</h2><p>Run a city first. Every run is recorded here: the plan, where the drones flew and every event, with a replay.</p></div></div>'; return; }
+  if (!runs[memIx]) memIx = runs.length - 1;
+  const r = runs[memIx], S = r.world.state, b = r.built;
+  const counts = Object.fromEntries(EVENT_TYPES.map((t) => [t, S.events.filter((e) => e.type === t).length]));
+  el.innerHTML = `<div class="p-head"><div><h2>Memory · run ${r.n} · ${esc(r.label)}</h2><p>${b.infra.stats.households} homes · ${S.orders.length} orders · ${S.drones.length} drones · ${fmtT(S.t)} recorded. Click an event, a drop point or a drone to replay it on the right.</p></div>
+      <span class="seg" role="group" aria-label="Run">${runs.map((q, i) => `<button type="button" data-mrun="${i}" aria-pressed="${i === memIx}">Run ${q.n} · ${esc(q.label)}</button>`).join('')}</span></div>
+    <svg class="plan-svg" id="l10-memsvg" viewBox="-62 -62 124 124" role="img" aria-label="Run ${r.n} on the plan: drop points, routes and events">${lotsSVG(b.lots)}${tracksSVG(S)}${infraSVG(b.infra, { click: true })}${clustersSVG(S, { click: true })}
+      ${S.drones.map((d) => `<g class="clk" data-drone="${d.id}"><circle cx="${d.x.toFixed(1)}" cy="${d.z.toFixed(1)}" r="1.5" fill="#fff" stroke="${INK}" stroke-width=".5"/><text x="${d.x.toFixed(1)}" y="${(d.z - 2).toFixed(1)}" text-anchor="middle" font-size="2" fill="${INK}">${d.id.slice(2)}</text></g>`).join('')}</svg>
+    <div class="m-events">${EVENT_TYPES.filter((t) => counts[t]).map((t) => `<button type="button" data-ftype="${t}" aria-pressed="${memFocus.has(t)}">${evIcon(t, 22)}${esc(TITLE[t])} ×${counts[t]}</button>`).join('') || '<span class="small" style="border:0">No events in this run.</span>'}</div>`;
+  const svg = $('l10-memsvg'); svg.classList.toggle('focus', memFocus.size > 0);
+  svg.querySelectorAll('[data-ev]').forEach((g) => g.classList.toggle('hot', memFocus.has(g.dataset.type)));
+}
+$('l10-memory').addEventListener('click', (e) => {
+  const mr = e.target.closest('[data-mrun]'); if (mr) { memIx = +mr.dataset.mrun; replay = null; memFocus.clear(); renderMemory(); clearReplayView(); autoReplay(); return; }
+  const ft = e.target.closest('[data-ftype]'); if (ft) { const t = ft.dataset.ftype; memFocus.has(t) ? memFocus.delete(t) : memFocus.add(t); renderMemory(); return; }
+  const r = runs[memIx]; if (!r) return; const S = r.world.state;
+  const ev = e.target.closest('[data-ev]'); if (ev) { const x = S.events.find((q) => q.id === ev.dataset.ev); if (x) startReplay(memIx, x.drone, x.opened - 6, `${TITLE[x.type]} · ${x.drone}`); return; }
+  const pt = e.target.closest('[data-pt]'); if (pt) { const o = S.orders.filter((q) => q.addr.point.id === pt.dataset.pt && q.tDone != null).at(-1); if (o) startReplay(memIx, o.drone, o.tDone - 25, `${o.addr.name} · order #${o.id}`); else toast('Nothing was delivered here in this run.'); return; }
+  const dr = e.target.closest('[data-drone]'); if (dr) { const d = S.drones.find((q) => q.id === dr.dataset.drone), last = d.log.filter((q) => q.code === 'DEPART').at(-1); startReplay(memIx, d.id, (last?.t ?? S.t - 40) - 2, `${d.id} · its last trip`); }
+});
+/** Memory never opens empty: it plays the run's first two-drone conflict (else its first event, else its first delivery) */
+const AUTO_ORDER = ['conflict', 'ped', 'nofly', 'dog', 'car', 'pigeon', 'occluded'];
+function autoReplay() {
+  const r = runs[memIx]; if (!r) return; const S = r.world.state;
+  for (const t of AUTO_ORDER) { const x = S.events.find((q) => q.type === t && q.drone); if (x) { startReplay(memIx, x.drone, x.opened - 6, `${TITLE[x.type]} · ${x.drone}`); return; } }
+  const o = S.orders.find((q) => q.tDone != null && q.drone); if (o) startReplay(memIx, o.drone, o.tDone - 25, `${o.addr.name} · order #${o.id}`);
+}
+/** replays are re-simulated: the world is deterministic, so the same run re-played to a moment shows exactly what happened */
+function startReplay(ix, droneId, t0, label) {
+  const r = runs[ix]; if (!r) return;
+  if (replay?.world) stage.clear();
+  const b = useBuilt(r.built); const w = makeWorld(b, r.plan); w.run(Math.max(0, t0));
+  stage.clear(); replay = { ix, n: r.n, world: w, droneId, t0: Math.max(0, t0), tEnd: Math.max(0, t0) + 40, label }; sizeBig();
+  $('l10-empty').hidden = true;
+}
+function clearReplayView() { $('l10-empty').hidden = false; const g = $('l10-big').getContext('2d'); g.clearRect(0, 0, 9999, 9999); $('l10-overlay').getContext('2d').clearRect(0, 0, 9999, 9999); $('l10-labels').innerHTML = ''; $('l10-timeline').innerHTML = ''; $('l10-cam').textContent = ''; }
 function sizeBig() { const v = $('l10-view').getBoundingClientRect(); for (const id of ['l10-big', 'l10-overlay']) { const c = $(id); c.width = Math.max(300, Math.round(v.width)); c.height = Math.max(200, Math.round(v.height)); } }
-new ResizeObserver(() => { if (mode === 'scene') sizeBig(); }).observe($('l10-view'));
-function drawOverlay(d, cam) {
+new ResizeObserver(() => { if (mode === 'memory') sizeBig(); }).observe($('l10-view'));
+const dist = (a, b) => Math.hypot(a.x - b.x, a.z - b.z);
+const phaseText = (d) => ({ idle: 'at the hub', enter: 'flying out', locate: 'locating', descend: 'descending', scan: 'scanning', verify: 'checking the spot', wait: 'waiting', lower: 'lowering', reel: 'reeling in', release: 'releasing', reelup: 'reeling up', leave: 'flying home', return: 'returning', land: 'landing', shift: 'moving to another spot', climb: 'climbing', pickup: 'at the shop' }[d.phase] ?? d.phase);
+function drawOverlay(w, d, cam) {
   const ov = $('l10-overlay'), g = ov.getContext('2d'), W = ov.width, H = ov.height; g.clearRect(0, 0, W, H);
-  const S = world.state, P = (x, z, y) => stage.projectWith(cam, { x, z, y }, W, H), o = d.order;
+  const S = w.state, P = (x, z, y) => stage.projectWith(cam, { x, z, y }, W, H), o = d.order;
   if (showKnow && o) {
     const fill = ['rgba(110,110,110,.38)', 'rgba(46,154,87,.20)', 'rgba(20,20,20,.40)', 'rgba(217,58,38,.60)'];
-    for (const c of world.knowledgeCells(d.id)) {
-      const st = c.state === 1 && c.age > 2 ? 0.5 : c.state; const a = P(c.x0 + 0.06, c.z0 + 0.06), b = P(c.x0 + 0.94, c.z0 + 0.06), e = P(c.x0 + 0.94, c.z0 + 0.94), f = P(c.x0 + 0.06, c.z0 + 0.94);
-      g.fillStyle = st === 0.5 ? 'rgba(46,154,87,.09)' : fill[st]; g.beginPath(); g.moveTo(a.x, a.y); g.lineTo(b.x, b.y); g.lineTo(e.x, e.y); g.lineTo(f.x, f.y); g.closePath(); g.fill();
-    }
+    for (const c of w.knowledgeCells(d.id)) { const st = c.state === 1 && c.age > 2 ? 0.5 : c.state; const a = P(c.x0 + 0.06, c.z0 + 0.06), b = P(c.x0 + 0.94, c.z0 + 0.06), e = P(c.x0 + 0.94, c.z0 + 0.94), f = P(c.x0 + 0.06, c.z0 + 0.94); g.fillStyle = st === 0.5 ? 'rgba(46,154,87,.09)' : fill[st]; g.beginPath(); g.moveTo(a.x, a.y); g.lineTo(b.x, b.y); g.lineTo(e.x, e.y); g.lineTo(f.x, f.y); g.closePath(); g.fill(); }
   }
-  const L = [];                     // side: 'l' = drone-related, left of the figure · 'r' = everything else, right of the figure / circumstance
-  if (o) {
-    const blocked = d.lastCheck?.some((c) => !c.ok) && !d.target?.backup;
-    const t = P(o.addr.x, o.addr.z); L.push({ ...t, side: 'r', cls: blocked ? 'red' : '', text: `Target · ${o.addr.name}${blocked ? ' · blocked' : ''}` });
-    if (o.addr.backup) { const b = P(o.addr.backup.x, o.addr.backup.z); L.push({ ...b, side: 'r', cls: d.target?.backup ? 'green' : '', text: d.target?.backup ? 'Backup · in use' : 'Backup spot' }); }
-  }
-  for (const x of S.drones) if (Math.hypot(x.x - d.x, x.z - d.z) < 14 && x.phase !== 'idle') { const q = P(x.x, x.z, x.y); L.push({ ...q, side: 'l', cls: x === d ? '' : 'dim', text: `${x.id} · ${Math.round((x.y - 0.4) * SCALE_M)} m · ${phaseText(x)}` }); }
-  for (const a of [...S.agents.peds, ...S.agents.dogs]) if (o && dist(a, o.addr) < 5) { const q = P(a.x, a.z, 0.6); L.push({ ...q, side: 'r', cls: dist(a, o.addr) < 2.6 ? 'red' : '', text: `${a.kind === 'dog' ? 'Dog' : 'Person'} · ${(dist(a, o.addr) * SCALE_M).toFixed(1)} m` }); }
-  for (const z of world.activeZones()) if (Math.hypot(z.x - d.x, z.z - d.z) < 14) { const q = P(z.x, z.z, 0.6); L.push({ ...q, side: 'r', cls: 'red', text: `No-fly zone · ${Math.ceil(z.t1 - S.t)} s` }); }
-  const cl = world.activeCloud(); if (cl && Math.hypot(cl.x - d.x, cl.z - d.z) < 14) { const q = P(cl.x, cl.z, cl.top * 0.5); L.push({ ...q, side: 'r', text: 'Confetti' }); }
-  const sx = $('l10-view').clientWidth / W, sy = $('l10-view').clientHeight / H, GAP = 24, OFF = 16;
-  const vis = L.filter((l) => l.x > 0 && l.x < W && l.y > 0 && l.y < H);
-  for (const side of ['l', 'r']) {      // keep labels of one side from stacking on top of each other
-    const col = vis.filter((l) => l.side === side).sort((p, q) => p.y - q.y); let last = -1e9;
-    for (const l of col) { l.ly = Math.max(l.y, last + GAP / sy); last = l.ly; }
-  }
+  const L = [];
+  if (o) { const T = d.target ?? o.addr, t = P(T.x, T.z, 0.4 + (T.y ?? 0)); L.push({ ...t, side: 'r', text: `${T.shop ? 'Shop' : o.addr.type === 'rooftop' ? 'Rooftop' : o.addr.type === 'locker' || T.locker ? 'Locker' : 'Yard spot'} · ${T.name}` }); }
+  for (const x of S.drones) if (dist(x, d) < 14 && x.phase !== 'idle') { const q = P(x.x, x.z, x.y); L.push({ ...q, side: 'l', cls: x === d ? '' : 'dim', text: `${x.id} · ${Math.round((x.y - 0.4) * SCALE_M)} m · ${phaseText(x)}` }); }
+  for (const a of [...S.agents.peds, ...S.agents.dogs]) if (o && dist(a, d.target ?? o.addr) < 5) { const q = P(a.x, a.z, 0.6), m = dist(a, d.target ?? o.addr); L.push({ ...q, side: 'r', cls: m < 2.6 ? 'red' : '', text: `${a.kind === 'dog' ? 'Dog' : a.picker ? 'Resident' : 'Person'} · ${(m * SCALE_M).toFixed(1)} m` }); }
+  for (const z of w.activeZones()) if (dist(z, d) < 14) { const q = P(z.x, z.z, 0.6); L.push({ ...q, side: 'r', cls: 'red', text: `No-fly zone · ${Math.ceil(z.t1 - S.t)} s` }); }
+  const cl = w.activeCloud(); if (cl && dist(cl, d) < 14) { const q = P(cl.x, cl.z, cl.top * 0.5); L.push({ ...q, side: 'r', text: 'Confetti' }); }
+  const sx = $('l10-view').clientWidth / W, sy = $('l10-view').clientHeight / H, GAP = 24, OFF = 16, vis = L.filter((l) => l.x > 0 && l.x < W && l.y > 0 && l.y < H);
+  for (const side of ['l', 'r']) { const col = vis.filter((l) => l.side === side).sort((p, q) => p.y - q.y); let last = 70 / sy - GAP / sy; for (const l of col) { l.ly = Math.max(l.y, last + GAP / sy); last = l.ly; } }
   $('l10-labels').innerHTML = vis.map((l) => `<span class="label ${l.side} ${l.cls ?? ''}" style="left:${(l.x + (l.side === 'l' ? -OFF : OFF)) * sx}px;top:${l.ly * sy}px">${esc(l.text)}</span>`).join('');
 }
-function renderTimeline(d) {
-  const S = world.state, o = d.order, t0 = o?.tAssigned ?? Math.max(0, S.t - 60), span = Math.max(60, S.t - t0 + 5);
-  const keys = new Set(['EVENT', 'OPERATOR', 'AUTO', 'ABORT', 'DELIVERED', 'ADAPT', 'VERIFY_FAIL']);
-  const ev = d.log.filter((e) => e.t >= t0 && keys.has(e.code));
-  const labels = []; let lastX = -99; for (const e of ev) { const x = (e.t - t0) / span * 100; if (x - lastX > 14) { labels.push(`<span class="lbl" style="left:${x}%">${e.time} ${esc(e.code.toLowerCase().replace(/_/g, ' '))}</span>`); lastX = x; } }
-  const ser = d.series, maxD = Math.max(20, ...ser.map((p) => p[1]));
-  const pts = ser.map((p, i) => `${(i / Math.max(1, ser.length - 1) * 120).toFixed(1)},${(28 - p[1] / maxD * 26).toFixed(1)}`).join(' ');
-  $('l10-timeline').innerHTML = `<div class="track"><div class="line"></div><div class="fill" style="width:${Math.min(100, (S.t - t0) / span * 100)}%"></div>
-      ${ev.map((e) => `<span class="tick ${['OPERATOR', 'AUTO'].includes(e.code) ? 'decision' : ''}" style="left:${(e.t - t0) / span * 100}%" data-text="${esc(`${e.time} · ${e.text}`)}"></span>`).join('')}${labels.join('')}</div>
-    <span class="dist">Distance to You <b>${(d.distanceM ?? 0).toFixed(1)} m</b></span><svg viewBox="0 0 120 30" aria-hidden="true"><polyline points="${pts}" fill="none" stroke="#141414" stroke-width="1.6"/></svg>`;
+function renderTimeline(w, d) {
+  const S = w.state, t0 = replay.t0, span = replay.tEnd - t0, keys = new Set(['EVENT', 'RULE', 'ADAPT', 'ABORT', 'DELIVERED', 'VERIFY_FAIL', 'PICKUP']);
+  const ev = d.log.filter((e) => e.t >= t0 && keys.has(e.code)), ended = S.t >= replay.tEnd - 0.05, f = Math.min(100, (S.t - t0) / span * 100);
+  $('l10-timeline').innerHTML = `<button type="button" class="rp-play" data-rp="toggle" aria-label="${replay.paused || ended ? 'Play' : 'Pause'}">${replay.paused || ended ? '<svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4l13 8-13 8z" fill="#fff"/></svg>' : '<svg width="14" height="14" viewBox="0 0 22 22" aria-hidden="true"><rect x="4" y="3" width="5" height="16" rx="1.5" fill="#fff"/><rect x="13" y="3" width="5" height="16" rx="1.5" fill="#fff"/></svg>'}</button>
+    <div class="track" data-rp="seek" title="Click or drag to jump"><div class="line"></div><div class="fill" style="width:${f}%"></div>${ev.map((e) => `<span class="tick" style="left:${(e.t - t0) / span * 100}%" data-text="${esc(`${e.time} · ${e.text}`)}"></span>`).join('')}<span class="knob" style="left:${f}%"></span></div>
+    <span class="dist">${fmtT(S.t)} · ${esc(ev.at(-1)?.text ?? phaseText(d))}</span><button type="button" class="pill" id="l10-again">Replay again</button>`;
 }
-$('l10-rot').addEventListener('click', () => { viewIx[sel] = ((viewIx[sel] ?? 0) + 1) % 4; });
-$('l10-trails').addEventListener('click', () => { showTrails = !showTrails; $('l10-trails').setAttribute('aria-pressed', String(showTrails)); });
+/** jump to a moment of the replay: forward by stepping on, backward by re-simulating from the start (the world is deterministic) */
+function seekReplay(t) {
+  if (!replay) return; t = Math.max(replay.t0, Math.min(replay.tEnd, t));
+  const r = runs[replay.ix]; let w = replay.world;
+  if (t < w.state.t - 0.05) { w = makeWorld(useBuilt(r.built), r.plan); w.run(t); stage.clear(); replay.world = w; } else if (t > w.state.t) w.run(t - w.state.t);
+  const d = w.droneOf(replay.droneId); if (d) renderTimeline(w, d);
+}
+let scrub = false;
+const seekAt = (e) => { const tr = $('l10-timeline').querySelector('.track'); if (!tr || !replay) return; const b = tr.getBoundingClientRect(); seekReplay(replay.t0 + Math.max(0, Math.min(1, (e.clientX - b.left) / b.width)) * (replay.tEnd - replay.t0)); };
+$('l10-timeline').addEventListener('pointerdown', (e) => { if (e.target.closest('[data-rp="seek"]') && replay) { scrub = true; replay.paused = true; seekAt(e); } });
+window.addEventListener('pointermove', (e) => { if (scrub) seekAt(e); });
+window.addEventListener('pointerup', () => { scrub = false; });
+$('l10-timeline').addEventListener('click', (e) => {
+  if (!replay) return;
+  if (e.target.id === 'l10-again') { startReplay(replay.ix, replay.droneId, replay.t0, replay.label); return; }
+  if (e.target.closest('[data-rp="toggle"]')) {
+    const ended = replay.world.state.t >= replay.tEnd - 0.05;
+    if (ended) { seekReplay(replay.t0); replay.paused = false; } else replay.paused = !replay.paused;
+    const d = replay.world.droneOf(replay.droneId); if (d) renderTimeline(replay.world, d);
+  }
+});
+$('l10-rot').addEventListener('click', () => { if (replay) replay.view = ((replay.view ?? 0) + 1) % 4; });
 $('l10-know').addEventListener('click', () => { showKnow = !showKnow; $('l10-know').setAttribute('aria-pressed', String(showKnow)); });
-$('l10-back').addEventListener('click', () => setMode('monitor'));
+
+// ---------------- report: the last runs side by side ----------------
+const STATE = [['w', 'At the drop spot', INK], ['f', 'Flying', '#8E8B85'], ['p', 'At the shop', '#B9B5AE'], ['h', 'Holding (queue / yield)', TIER_COLOR[3]], ['a', 'Handling an event', TIER_COLOR[1]], ['r', 'Going home', LIGHT], ['i', 'At the hub', '#EEEBE4']];
+const STATE_OF = Object.fromEntries(STATE.map(([k, l, c]) => [k, { l, c }]));
+function ganttSVG(S) {
+  const rows = S.gantt ?? [], T = Math.max(1, ...rows.map((r) => r.length)), W = 300, RH = 6, G = 2, H = rows.length * (RH + G);
+  const bars = rows.map((r, i) => { let out = '', k = 0; while (k < r.length) { let j = k; while (j < r.length && r[j] === r[k]) j++; const st = STATE_OF[r[k]] ?? STATE_OF.i; out += `<rect x="${(k / T * W).toFixed(2)}" y="${i * (RH + G)}" width="${Math.max(0.5, (j - k) / T * W).toFixed(2)}" height="${RH}" fill="${st.c}"><title>${S.drones[i].id} · ${fmtT(k)}–${fmtT(j)} · ${st.l}</title></rect>`; k = j; } return out; }).join('');
+  return `<svg viewBox="0 0 ${W} ${H}" style="width:100%;display:block" role="img" aria-label="What each drone did">${bars}</svg>`;
+}
+const arrow = (cur, prev, better) => { if (prev == null || cur == null || cur === prev) return ''; const up = cur > prev, good = better > 0 ? up : !up; return ` <em style="font-style:normal;font-size:11px;font-weight:600;color:${good ? '#2E9A57' : '#D93A26'}">${up ? '▲' : '▼'}${Math.abs(+(cur - prev).toFixed(1))}</em>`; };
+function renderScore() {
+  const el = $('l10-score'); el.hidden = !scoreOpen || !runs.length; if (el.hidden) return;
+  const rs = runs, cards = rs.map((r) => r.card);
+  const cell = (fn) => rs.map((r, i) => `<div>${fn(cards[i], r, i)}</div>`).join('');
+  const big = (v, u, sub, pv, better) => `<span class="big">${fmtN(v, u)}${arrow(v, pv, better)}</span>${sub ? `<span class="sub">${sub}</span>` : ''}`;
+  const P = (i) => (i > 0 ? cards[i - 1] : null);
+  const bars = (rows) => `<div class="bars3">${rows.map(([l, v, max, col, txt]) => `<div class="r"><span>${l}</span><span class="tr"><i style="width:${max ? Math.min(100, v / max * 100) : 0}%;background:${col}"></i></span><b>${txt}</b></div>`).join('')}</div>`;
+  const maxWalk = Math.max(1, ...cards.map((c) => c?.walkMaxM ?? 0)), maxYard = Math.max(1, ...cards.map((c) => c.points.private)), maxBox = Math.max(1, ...cards.map((c) => Math.max(c.points.rooftop, c.points.locker)));
+  el.innerHTML = `<div class="sc-head"><div><h2>Report · the last ${rs.length === 1 ? 'run' : `${rs.length} runs`} side by side</h2><span class="small">each run is one ${SHIFT_MIN}-minute shift${rs.length > 1 ? ' · ▲▼ against the run to its left' : ' · change the plan and run again to compare'}${rs.some((r, i) => i > 0 && r.sameAs === rs[i - 1].n && r.plan.memory !== 'fresh') ? ' · between two runs of the same plan, ▲▼ is what the drones learned' : ''}</span></div><button type="button" class="pill" data-sc="close">Close</button></div>
+    <div class="rp3" style="grid-template-columns:130px repeat(${rs.length}, minmax(0, 1fr))">
+      <div class="cnr"></div>${rs.map((r) => `<div class="ch">Run ${r.n} · ${esc(r.label)}<span class="sub" style="display:block;font-weight:400">${r.plan.centres.length} centre${r.plan.centres.length > 1 ? 's' : ''} · ${r.plan.drones} drones · ${r.plan.memory}</span>${r.sameAs ? `<span class="same">same plan as run ${r.sameAs} · ${r.plan.memory === 'fresh' ? 'fresh memory: a repeat' : `memory from run ${r.sameAs}`}</span>` : ''}</div>`).join('')}
+      <div class="rh">The city</div>${cell((c, r) => `<svg class="thumb" viewBox="-62 -62 124 124">${lotsSVG(r.built.lots)}${infraSVG(r.built.infra)}${clustersSVG(r.world.state, { r: 2.6 })}</svg>`)}
+      <div class="rh">Homes · orders</div>${cell((c, r, i) => big(c.households, '', `${c.received} orders in ${SHIFT_MIN} min`, P(i)?.households, 1))}
+      <div class="rh">In residents' hands</div>${cell((c, r, i) => big(c.handedPct, '%', `${c.handedN} of ${c.received} · ${c.backlog} still waiting for a drone`, P(i)?.handedPct, 1))}
+      <div class="rh">Order → hands</div>${cell((c, r, i) => big(c.toHandMin, ' min', `flight ${fmtN(c.flightMin, ' min')}`, P(i)?.toHandMin, -1))}
+      <div class="rh">Drop points</div>${cell((c, r, i) => { return `${bars([['yard', c.points.private, maxYard, INK, c.points.private], ['roof', c.points.rooftop, maxBox, MUTED, c.points.rooftop], ['locker', c.points.locker, maxBox, '#B9B5AE', c.points.locker]])}<span class="sub">${r.built.infra.hubs.length} hub${r.built.infra.hubs.length > 1 ? 's' : ''}</span>`; })}
+      <div class="rh">Residents walk</div>${cell((c, r, i) => big(c.walkAvgM, ' m', `longest ${fmtN(c.walkMaxM, ' m')} · ${c.liftFloors != null ? `lift ${Math.round(c.liftFloors)} floors` : 'no lifts'} · ${c.coveragePct}% within 200 m`, P(i)?.walkAvgM, -1))}
+      <div class="rh">Fairness: in hands by home type</div>${cell((c) => bars(['house', 'mid', 'tower'].map((k) => [k === 'mid' ? '4–8 fl.' : k, c.fair[k].handedPct ?? 0, 100, k === 'tower' ? INK : k === 'mid' ? MUTED : '#B9B5AE', c.fair[k].orders ? `${c.fair[k].handedPct}%` : '—'])))}
+      <div class="rh">Walk by home type</div>${cell((c) => bars(['house', 'mid', 'tower'].map((k) => [k === 'mid' ? '4–8 fl.' : k, c.fair[k].walkM ?? 0, maxWalk, '#8E8B85', c.fair[k].walkM != null ? `${Math.round(c.fair[k].walkM)} m` : '—'])))}
+      <div class="rh">Fleet</div>${cell((c, r, i) => `${big(c.busyPct, '% busy', `${c.drones} drones · ${c.conflicts} conflicts`, P(i)?.busyPct, -1)}${ganttSVG(r.world.state)}`)}
+      <div class="rh">Events</div>${cell((c) => `<div class="icons">${EVENT_TYPES.filter((t) => c.byType[t]).map((t) => `<span>${evIcon(t, 16)}×${c.byType[t]}</span>`).join('') || '<span class="sub">none</span>'}</div><span class="sub">${c.fallbacks} moved to another spot · ${c.returned} sent home</span>`)}
+    </div>
+    <div class="rp-legend">${STATE.map(([k, l, c]) => `<span><i style="background:${c}"></i>${l}</span>`).join('')}</div>
+    <div class="sc-foot"><button type="button" class="black" data-sc="close">Change the plan and run again</button><button type="button" class="pill" data-sc="memory">Open Memory</button></div>`;
+}
+$('l10-score').addEventListener('click', (e) => {
+  const a = e.target.closest('[data-sc]')?.dataset.sc; if (!a) return;
+  scoreOpen = false; renderScore();
+  if (a === 'memory') setMode('memory');
+});
+
+// ---------------- modes ----------------
+function setMode(m) {
+  mode = m; document.body.dataset.mode = m; if (scoreOpen && m !== 'map') { scoreOpen = false; renderScore(); }
+  document.querySelectorAll('#l10-switch button').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.mode === m)));
+  window.__l10.drawMain = m !== 'memory';
+  if (m === 'map') {
+    replay = null; stage.clear();
+    if (run) { useBuilt(run.built); stage.syncInfra(run.built.infra.points, run.built.infra.hubs); world = run.world; }
+    else { clearTimeout(previewTimer); previewTimer = setTimeout(() => { if (!run && mode === 'map') showPreview(); }, 60); }
+    renderPlan();
+  }
+  if (m === 'memory') { stage.clear(); renderMemory(); clearReplayView(); sizeBig(); autoReplay(); }
+  logSig = ''; renderBoard(); renderSide(); renderStatus();
+}
 $('l10-switch').addEventListener('click', (e) => { const b = e.target.closest('[data-mode]'); if (b) setMode(b.dataset.mode); });
 function toast(msg) { const t = $('toast'); if (!t) return; t.textContent = msg; t.classList.add('show'); clearTimeout(toast.h); toast.h = setTimeout(() => t.classList.remove('show'), 2600); }
-
 // ---------------- frame loop (called by main.js after it draws the city) ----------------
 function frame(dt) {
-  if (!world) return;
-  hideAirspaceDrones();
-  if (running && !world.state.done) { let left = dt * SPEEDS[speedIx]; while (left > 1e-6 && !world.state.done) { const s = Math.min(0.1, left); world.step(s); left -= s; } }
-  stage.sync(world, mode === 'scene' ? sel : null);
+  hideAirspaceDrones(); stage.animateInfra(performance.now() / 1000, mode === 'memory' ? 0.4 : 1);   // smaller in the close-up replay
+  const pr = city.parade;
+  if (mode === 'memory') {
+    if (replay) {
+      const w = replay.world; if (!replay.paused && w.state.t < replay.tEnd && !w.state.done) { let left = dt; while (left > 1e-6) { const s = Math.min(0.1, left); w.step(s); left -= s; } }
+      const d = w.droneOf(replay.droneId); stage.sync(w, d?.id);
+      if (pr?.paradeVisual && pr.engine?.paradeAtTime) pr.paradeVisual.update(pr.engine.paradeAtTime(w.state.t), w.state.t);
+      if (d) { const cam = stage.renderBig(w, d, $('l10-big').getContext('2d'), replay.view ?? 0); drawOverlay(w, d, cam); $('l10-cam').innerHTML = `<span class="dot bg-red" style="width:7px;height:7px"></span>Run ${replay.n} · ${fmtT(w.state.t)} · ${esc(replay.label)}`; if ((uiClock += dt) > 0.25) { uiClock = 0; renderTimeline(w, d); } }
+    }
+    return;
+  }
+  if (!world) { fx.style.display = 'none'; return; }
+  if (mode === 'map' && run && !run.done && running && !world.state.done) { let left = dt * SPEEDS[speedIx]; while (left > 1e-6 && !world.state.done) { const s = Math.min(0.1, left); world.step(s); left -= s; } if (world.state.done) completeRun(); }
+  stage.sync(world, null);
   stage.syncTrails(world, mode === 'map' && showTrails);
-  const pr = city.parade; if (pr?.paradeVisual && pr.engine?.paradeAtTime) pr.paradeVisual.update(pr.engine.paradeAtTime(world.state.t), world.state.t);   // the parade runs on the world clock
+  if (pr?.paradeVisual && pr.engine?.paradeAtTime) pr.paradeVisual.update(pr.engine.paradeAtTime(world.state.t), world.state.t);
   fx.style.display = mode === 'map' ? 'block' : 'none';
   if (mode === 'map') drawMap();
-  if (mode === 'monitor') { for (let k = 0; k < 3; k++) { const c = cells[cellRR++ % cells.length], d = world.droneOf(c.id); stage.renderCell(world, d, c.ctx, viewIx[c.id] ?? 0); } }
-  if (mode === 'scene') { const d = world.droneOf(sel); if (d) { const cam = stage.renderBig(world, d, $('l10-big').getContext('2d'), viewIx[sel] ?? 0); drawOverlay(d, cam); $('l10-cam').innerHTML = `<span class="dot bg-red" style="width:7px;height:7px"></span>CAM-${sel} · ${esc(orderLine(d))}`; $('l10-live').textContent = world.state.done ? 'ENDED' : running ? 'LIVE' : 'PAUSED'; } }
   uiClock += dt; memClock += dt;
-  if (uiClock > 0.25) {
-    uiClock = 0; renderStatus();
-    for (const c of cells) {
-      const d = world.droneOf(c.id), tier = tierOf(d), open = openTier(d);
-      c.el.className = `cell${tier ? ' ' + TIER_CLS[tier] : ''}${open === 1 ? ' flash' : ''}`;
-      c.bang.textContent = tier || ''; c.bang.style.background = tier ? TIER_COLOR[tier] : ''; c.what.textContent = d.order ? `#${d.order.id}${d.order.urgent ? '!' : ''} ${phaseText(d)}` : 'idle at hub';
-      c.chip.textContent = d.event ? TITLE[d.event.type] : LEVEL_TEXT[d.level]; c.chip.className = `chip ${tier ? 't' + tier : d.order ? 'green' : 'grey'}`;
-    }
-    if (mode === 'scene') { const d = world.droneOf(sel); if (d) { renderTimeline(d); renderConsole(false); } } else renderSide();
-  }
-  if (world.state.done && !reportShown) { reportShown = true; scoreOpen = true; renderScore(); toast('Shift over: here is the report.'); }   // the shift ends: the report opens by itself
-  if (scoreOpen && !world.state.done) { scoreClock += dt; if (scoreClock > 4) { scoreClock = 0; const el = $('l10-score'), st = el.scrollTop; renderScore(); el.scrollTop = st; } }
-  if (memClock > 5) { memClock = 0; store.set('l10.v2.memory', memory); }
+  if (uiClock > 0.3) { uiClock = 0; renderStatus(); if (mode === 'map') { renderSide(); if (run && !run.done) tickBoard(); } }
+  if (memClock > 5) { memClock = 0; store.set('l10.v3.memory', memory); }
 }
 
-window.__l10 = { drawMain: true, radiusDraft: null, frame, advance: (sec) => { for (let t = 0; t < sec; t += 0.1) world.step(0.1); }, get world() { return world; }, get runs() { return runs; }, setMode, get mode() { return mode; },
-  resolve: (id, opt) => world.resolve(id, opt), restart: (s) => { settings = { ...settings, ...s }; startRun(); }, setSpeed: (ix) => { speedIx = ix; renderBoard(); }, openScore: () => { scoreOpen = true; renderScore(); }, get settings() { return settings; } };
-startRun();
+window.__l10 = { drawMain: true, frame, get world() { return world; }, get run() { return run; }, get runs() { return runs; }, get plan() { return plan; }, setMode, get mode() { return mode; },
+  startRun, finishInstantly, fitCity, setPlan: (p) => { plan = { ...plan, ...clonePlan(p) }; planChanged(); }, openScore: () => { scoreOpen = true; renderScore(); },
+  advance: (sec) => { for (let t = 0; t < sec && world && !world.state.done; t += 0.1) world.step(0.1); if (world?.state.done && run && !run.done) completeRun(); }, get replay() { return replay; }, startReplay, setSpeed: (i) => { speedIx = i; } };
 setMode('map');

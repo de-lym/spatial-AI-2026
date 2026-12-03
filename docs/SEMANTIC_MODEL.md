@@ -1,205 +1,161 @@
-# Last 10m — Semantic Model (v2)
+# Last 10m — Semantic Model (v3.1: the density city)
 
-The model behind the simulation: what exists, how it is located and measured, what each agent knows, wants and does,
-how events are ranked, and how environments are designed and compared. Implementation references point to `last10m/`.
+The model behind the simulation: what exists, how it is generated, located and measured, what each agent knows and does,
+how events are handled, and how one city is compared with another. Code references point to `last10m/`.
 
-**v2 in one paragraph.** v1 had nine independent, scripted scenes. v2 is **one shared city with nine fixed drones
-(D-01 … D-09) running a stream of orders.** The nine old scenes became **nine event types**. How often each one happens
-depends on the environment the user sets. Events are sorted into **three urgency tiers** (critical: the drone acts alone; urgent / can wait: on hold for the human), so the human
-operator is overloaded and has to triage. When a run ends a **scorecard** shows how the operator did, and the last two
-runs are compared side by side — running twice in two environments is how the user *designs* an environment.
+**v3.1 in one paragraph.** The urban question is *density vs landing space*: as a city grows denser, where can a drone still put
+a parcel down, and who pays for it? The user plays two roles beside one live map. As **city planner** they place a few
+**density centres**; the centres alone decide every lot of the city. As **fleet operator** they choose the number of drones.
+Fixed rules then generate shops, hubs and drop points. Each run is one 10-minute shift of that city, and **nobody sits at a
+console**: every event is handled by a rule. The report puts the last three runs side by side.
 
 ## 1. Spatial idea
 
-Physical proximity does not guarantee delivery. A drone can be ten metres from the customer and still fail, because the
-last ten metres are full of things that move, block, hide or disagree: dogs, pedestrians, parked cars, pigeons, gusts,
-other drones, a parade with confetti, a customer who does not answer. v2 puts all of them on one city at once.
+Physical proximity does not guarantee delivery, and density changes *how* it fails. A low city has a yard at every door, so
+parcels land beside the customer, but dogs and parked cars get in the way. A dense city has no yards: parcels go to a few
+rooftops and to ground lockers, residents walk or take the lift, and the drones crowd the same streets and roofs.
 
 ## 2. Environment
 
 | Property | Choice | Where |
 |---|---|---|
-| Physical vs abstract | **Physical** — a miniature city in metres (1 scene unit = 5 m) | `scenes.js` `SCALE_M` |
-| City | **Generated** from a preset (High-rise heavy · Low-rise heavy · Mixed / interleaved) and the seed; the hub, roads, parade street and crowd zone never change | `main.js` `rebuildCity`, `tests/fixtures/city-*.json` |
-| Observability | **Partial** — a drone senses only within a range that grows with height and shrinks to 3 m in confetti | `world.js` `sensorRadius`, `sense` |
-| Agents | **Multi-agent** — nine drones, pedestrians, dogs, pigeon flocks, customers, and the human operator | `world.js` `S.drones`, `S.agents`, `flocks` |
-| Dynamics | **Dynamic** — people walk, dogs roam and run, flocks cross, gusts blow, confetti and no-fly zones appear and vanish | `world.js` `updateAgents`, schedules |
-| Determinism | **Deterministic** — separate seeded streams for orders, pedestrians, dogs, flocks, gusts, zones, confetti. Same settings + seed = same run; changing one board value never reshuffles an unrelated stream | `world.js` `seedOf` |
+| Physical vs abstract | **Physical**: a 7 × 7 grid of lots in metres (1 scene unit = 5 m, 16 u lot pitch, roads between the lots) | `plan.js` `LOTS`, `ROADS`, `SCALE_M` |
+| City | **Generated from the plan**: the density centres decide each lot's building; the hub, school, care centre, parks, pond and the parade route never change | `plan.js` `buildLots`, `FIXED` |
+| Observability | **Partial**: a drone senses only within a range that grows with height and shrinks in confetti | `world.js` `sensorRadius` |
+| Agents | **Multi-agent**: drones, pedestrians, residents collecting from lockers, dogs, pigeon flocks, a parade balloon | `world.js` |
+| Dynamics | **Dynamic**: people walk, dogs run out, flocks cross, confetti and no-fly zones appear and vanish, the balloon moves | `world.js` `step` |
+| Determinism | **Deterministic**: one plan + seed = one run. Separate seeded streams for orders, people, dogs, flocks and confetti. This is what makes the replay in Memory exact | `world.js` `seedOf` |
 
-### Building clusters (city presets)
+### From the plan to the city (`plan.js`)
 
-| Preset | Lot mix | Effect on the events |
-|---|---|---|
-| **High-rise heavy** | many towers, few houses | more occlusion, downwash and **gust trouble**, more **two-drone conflicts** in narrow corridors |
-| **Low-rise heavy** | houses, yards, water tanks | more **dogs**, more **cars on pads**, more pedestrians at the door |
-| **Mixed / interleaved** | tall and low lots alternate like a chessboard | the most varied mix |
+1. **Density centres** (1 to 4). Each has a position, a **reach** (the ring) and a **density** (shown as the tallest building it
+   grows: 2 to 28 floors).
+2. **Each lot looks at the centres around it.** Its FAR is a base of 0.4 plus each centre's density times a smooth falloff
+   over its reach; nearby centres add up.
+3. **FAR picks the building:**
 
-Every lot becomes an obstacle volume; the same lists are exported as one fixture per preset so the simulation is testable
-in node (`tests/fixtures/city-high.json`, `city-low.json`, `city-mixed.json`, each with the land-use tiles).
+| FAR | Building | Floors | Households |
+|---|---|---|---|
+| < 1.2 | house (sometimes two small ones) | 2 | 1–2 |
+| 1.2 – 3.2 | mid-rise (block or stepped) | 4–8 | 4 per floor |
+| ≥ 3.2 | tower | 12–28 | 6 per floor |
+
+4. **Presets** are starting layouts of centres: **Low** (about 60 homes, houses only), **Mixed** (about 750, mostly mid-rises),
+   **High** (about 4,800, towers). Any edit makes the plan **Custom**.
+
+What the small plan shows is exactly the city that runs; the 3D city is rebuilt from the same lots.
+
+### Rules that generate the infrastructure (`plan.js` `generateInfra`)
+
+| Thing | Rule |
+|---|---|
+| **Shops** (pick-up) | the built lots nearest each density centre, then more until there is about one per 150 households (at most 10), each extra one where the most homes are farthest from a shop; a shop lot has fewer homes. Orders go to a shop near the home |
+| **Yard spot** (private) | every house with a clear front; serves that house only |
+| **Rooftop** | every tower whose roof is reachable: no neighbour within one lot more than 10 m taller; residents take the lift |
+| **Ground locker** | placed greedily where it serves the most unserved households within a **200 m walk along the pavement**, ≤ 160 households each, with a penalty for the parade route and for standing under windows. Mid-rises always use lockers |
+| **Hubs** | the central plaza (10 ground slots and 4 on its tower roof), plus up to two rooftop hubs while the average flight is long, never on a roof that is a drop point; drones are shared out by demand |
+
+Drop points are **not shown while planning**: they belong to the built city, so they appear when the city runs.
 
 ### Occupants
 
 | Class | Instances | Role |
 |---|---|---|
-| **Obstacle** (blocks traversal) | buildings, trees, lamp posts and signals (drones climb over them; drop and backup spots are kept clear of them), parked cars, pigeons, other drones, no-fly zones | hard constraint: never crossed |
-| **Hindrance** (penalty) | pedestrians, dogs, gusts, confetti, hover time, a silent customer | slower, more battery, longer waits |
-| **Affordance** (bonus) | the delivery pad, a pre-authorized backup spot, known landmarks, retained memory | faster verify, no waiting for approval, shorter locate / scan |
+| **Obstacle** (never crossed) | buildings, trees, lamp posts and signals, parked cars, pigeons, other drones, no-fly zones, the balloon | hard constraint |
+| **Hindrance** (costs time) | pedestrians and dogs under the drop, confetti, hover time, queues at shops, hubs and lockers | slower, longer waits |
+| **Affordance** (helps) | the drop point itself, a backup spot beside a yard, a nearby locker, known landmarks, retained memory | faster, fewer failures |
 
 ## 3. Location (three notions)
 
-1. **Grid cell** — the drone writes what it senses into a 13 × 13 knowledge grid of 5 m cells around the drop spot
-   (unknown / free / static / dynamic + time seen). Visible in Scene mode with *Drone knowledge*.
-2. **Address / pad** — every parcel has a front pad `(x, z + 5.1)` and a backup spot 16 m beside it; orders name an address.
-3. **Landmark** — a named place the drone has *recognised* (the house, the lawn). A landmark is learned after ~3 s of
-   sightings and stored in memory.
+1. **Grid cell**: the drone writes what it senses into a knowledge grid of 5 m cells around the drop spot (unknown / free /
+   static / dynamic + time seen). Shown in the replay with *Drone knowledge*.
+2. **Address / drop point**: every household has a lot, a door (front of the lot) and an assigned drop point (yard, roof or
+   locker). A yard spot also has a backup spot 16 m beside it.
+3. **Landmark**: a place the drone has recognised; learned after a few seconds of sightings and kept in memory.
 
-The continuous machine location `{x, y, z}` in metres is the carrier of all three. Labels also use a relative frame
-("dog 1.2 m from the target").
+The continuous location `{x, y, z}` in metres carries all three.
 
 ## 4. Distance (three notions, each with its own metric)
 
 | Distance | Metric | Use |
 |---|---|---|
-| **Route distance** | metres flown along the route from the hub (drawn as the thin black line on the Map, dashed on the way home) | the radius limit of the board; order duration |
-| **Distance to You** | 3D Euclidean distance between the parcel and the requested spot, metres; it grows again on abort | the narrative indicator in Scene mode |
-| **Closest approach** | the smallest 3D distance between a drone or parcel and a person, animal or other drone **during tier ① events** | the safety line of the scorecard |
+| **Flight** | metres flown along the planned route, hub → shop → drop point → hub | flight time, fleet load |
+| **Walk** | metres a resident walks from their door to a locker, along the pavement lane 1.7 u off the road centre lines, then straight in | the 200 m rule, *Residents walk* in the report. The rule and the measured walk use the same route (`sidewalkPath`) |
+| **Lift** | floors a rooftop parcel is carried down | *lift N floors* in the report |
 
-Every leg is planned by the AIRSPACE **flying boundary system** (`spatial.js` `planRoute`): map edge, building volumes with
-clearance, restricted volumes and the permitted airspace with its land-use floors, entered and left through landing columns
-(every parcel's front pad has one, wide enough to include its backup spot). A drone only follows the planned polyline and
-never cuts a corner through a building (tested: no drone position is ever inside an obstacle). Without the planner (node
-tests) a conservative fallback is used: straight up, over the tallest building of the leg plus a margin, straight down.
+Every leg is planned by the AIRSPACE route planner (building volumes with clearance, restricted volumes, landing columns). A
+drone never cuts through a building; when it is sent to a far spot (a locker down the street) it climbs and flies a planned
+leg rather than sliding along at hover height. Without the planner (node tests) the fallback is straight up, over, down.
 
 ## 5. Agents
 
-| Agent | Goal | Knowledge / sensing | Plans ahead by | Performance measure |
+| Agent | Goal | Knowledge / sensing | Behaviour | Measured by |
 |---|---|---|---|---|
-| **Delivery drone ×9** | put the parcel down safely at the requested (or an authorized) spot, then fly home | starts with **no knowledge** of any address; sensor disc 3–6 u, 0.6 u in confetti; own knowledge grid | cruise height over known buildings; 2.5 s look-ahead for other drones, pigeons and no-fly zones; wait → backup → human → abort | outcome, time, hover seconds, highest response level, closest approach |
-| **Pedestrian** | walk to an address (often one a drone is serving) | sees only its own path | street lanes (1.7 u off each road centre line), then straight in across the front yard | times it entered a descent zone |
-| **Dog** | roam its yard; run to the drop spot when a parcel comes down | none modelled | approach–stay–leave | times it blocked a drop |
-| **Pigeon flock** | cross the city on a fixed line | none modelled | straight flight | times it entered a drone's buffer |
-| **Customer** | receive the parcel where they asked | remote; answers by message with the board's reply rate | — | spot confirmed / not |
-| **Operator** (user) | keep everyone safe and deliveries flowing | sees all nine feeds | answers events, issues commands | waiting time by tier, fleet time on hold |
+| **Delivery drone** (3–14) | collect at the shop, put the parcel down at the drop point, fly home | starts with no knowledge of any address; sensor disc that shrinks in confetti; own knowledge grid | follows rules (below); keeps separation; queues at shops, hubs and spots | busy %, flight minutes, events met |
+| **Resident** | get the parcel into their hands | notified when it lands | yard: takes it in (30–90 s); roof: lift down (20 s + 3 s per floor); locker: sets off after 10–40 s and walks there and back | order → hands time, walk metres |
+| **Pedestrian** | walk to an address | its own path | pavement lanes, then straight in to a door | times it entered a descent zone |
+| **Dog** | stay in its yard; run to a parcel coming down | none modelled | only where there are houses | times it blocked a drop |
+| **Pigeon flock** | cross the city on a straight line | none modelled | flies above the tallest roof on its line | times it entered a drone's path |
+| **Parade balloon** | follow the parade route | — | a moving obstacle with confetti trailing behind it | no-fly zone, sensor occlusion |
+
+The number of pedestrians, dogs and flocks follows the city: more households bring more people, houses bring dogs, parks bring pigeons.
 
 ### Spatial memory
 
-* Landmarks are learned per address and stored in `memory.landmarks`.
-* **Fresh** forgets everything when a run starts; **Retained** keeps landmarks between runs (browser storage). A known
-  address is located in 1 s instead of 4 s and scanned in 1 s instead of 2.5 s. The tests check that a second retained
-  run is faster and that a fresh run behaves like a first run.
-* Rule: **static knowledge can be reused, dynamic conditions must be revalidated.** Memory never proves a spot is clear —
-  an observation older than 2 s fails the safety check.
+* **Fresh** forgets everything at the start of a run; **Retained** keeps learned landmarks between runs (browser storage).
+  A known address is located and scanned faster.
+* **Static knowledge can be reused, dynamic conditions must be revalidated**: memory never proves a spot is clear.
 
-## 6. The mission and the order stream
+## 6. Orders and a run
 
-`world.js` creates orders from the seed, **for as long as the simulation runs**: the board's *Orders count* is the number of
-orders arriving per 10 minutes. Each order has a **shop** (R1–R3, where the goods are collected) and a customer address inside
-the **delivery radius**; a share is flagged **urgent**. An idle drone takes the next order (**urgent first**; one departure
-every 5 s), flies to the shop, collects the order (waiting until it is ready; a shop pad serves one drone at a time, the others
-queue above it on separate levels), flies to the customer, runs the last-ten-metre state machine and flies home.
-Drones live on nine slots on the plaza land around the Dispatch Tower, never on a road, and land one at a time (5 s lock).
+* Orders come from households: **0.05 orders per household per 10 minutes**, weighted by household count. There are no
+  urgent orders and no delivery radius. Each order is collected at a shop, usually a nearby one.
+* An idle drone takes the nearest of the five oldest waiting orders. Departures and landings are spaced per hub.
+* Flight: **hub → shop (pick-up) → drop point → Locate → Descend → Scan → Verify → Lower → Release → Reel up → Leave → hub**.
+  Verify reads five checks from what the drone senses: right place · space safe · descent path clear · spot available · authorized.
+* A run is **one 10-minute shift**. Watched at 4× / 8× / 16×, or computed at once (*Skip to results*).
 
-**Enter → Pick-up at the shop → Enter → Locate → (Confirm with the customer) → Descend → Scan → Verify → Lower → Release → Reel up → Leave → Land**, with
-**Wait / Reel / Shift / Climb / Return** as adaptations. Verify = five checks read from what the drone can sense: correct
-location · space is safe · descent path clear · facility available · within authorization.
+## 7. Events, all handled by rules
 
-There is no end state: the world runs until the user pauses it. An aborted order goes back to the queue once for
-**redelivery**. The scorecard is live; the run that was going before the last restart is kept for comparison.
-
-## 7. Event hierarchy (the core of v2)
-
-The nine event types, the old scene they came from, and what drives them:
-
-| Event | Was | Driven by |
-|---|---|---|
-| Dog on drop zone | A1 | dogs, low-rise share |
-| Car parked on pad | A2 | low-rise share (a car leaves after a while) |
-| Pedestrian in descent zone | A3 | pedestrians, near the parade or offices |
-| Pigeon flock in path | B1 | pigeon flocks |
-| Two-drone conflict | B2 | **real**: detected from path or descent overlap — orders count, radius (density), high-rise corridors |
-| Gust toward building | B3 | gust frequency, high-rise share |
-| Sensor occluded | C1 | parade proximity (confetti or debris) |
-| Customer silent | C2 | 1 − customer reply rate |
-| Sudden no-fly zone | C3 | seeded, more likely near the parade |
-
-### Tiers
-
-| Tier | Events | Drone | Operator |
+| Event | Tier | Comes from | Rule |
 |---|---|---|---|
-| **① Critical** (red, flashing) — people safety or collision | pedestrian · two-drone conflict · no-fly zone · gust toward building | takes the safe action **and continues by itself** once it is safe (conflict: the priority rule applies at once) | informed; may override (backup, send home, swap) |
-| **② Urgent** (orange) | dog · pigeon flock · sensor occluded | safe hover, **on hold** | must decide; no timeout |
-| **③ Can wait** (yellow) — not dangerous, just stuck | car on pad · customer silent | safe hover, **on hold** | must decide; no timeout |
+| Pedestrian in descent zone | ① | people near doors and lockers | stop and hover; if they stay 30 s, go to another spot |
+| Two-drone conflict | ① | path or column overlap (dense cities) | the priority rule: the other drone yields |
+| No-fly zone | ① | sensitive lots, the parade | stop outside the zone and wait |
+| Dog on drop spot | ② | houses | wait; if it stays 30 s, go to the backup spot |
+| Pigeon flock in path | ② | flocks | hold 10 s, then climb over |
+| Confetti blinds the sensor | ② | trailing behind the balloon | climb, wait; after 45 s abort |
+| Car on the drop spot | ③ | yard spots | go to the backup spot at once |
 
-Rules (all tested in `tests/last10m-world.test.js`):
+"Another spot" is the yard's backup spot, or the nearest locker the resident can still walk to (≤ 200 m); with none, the drone flies home. A far spot is reached by a planned flight, not by sliding over at hover height.
+A last-resort **separation guard** keeps drones at least 8 m apart horizontally or 6.4 m vertically, independent of events; when it nudges a drone aside (or up or down) it checks every other drone, so it never pushes one into another.
 
-1. **An urgent order raises an event by one tier** (③ → ②, ② → ①).
-2. **Safety is never left to the human.** The drone takes the safe action first (stop, reel up, hover, climb, yield). In a
-   critical event it also carries on by itself once it is safe; in an urgent / can-wait event it stays on hold until the
-   operator decides — **nothing is ever decided for the operator** and there are no countdowns. A slow operator costs
-   waiting time and score, never a person or a dog getting hit. (The battery reserve is the only limit left.)
-3. **To resolve** lists the critical events being handled first, then everything on hold by tier, longest waiting first.
-   Events overlap on purpose, so the operator has to triage.
-4. **Conflict rule:** an urgent order has priority; with equal priority the lower drone ID goes first; the other yields.
-   The operator can override (*swap*).
-5. A last-resort **separation guard** (independent of events and the operator) stops the lower-priority drone when two get
-   closer than ~7 m.
+## 8. Design and comparison
 
-### Response ladder
-
-`L0 normal → L1 slow / adjust → L2 hold / wait → L3 avoid / redirect → H human decision → L4 abort`, recorded per drone as
-the highest level reached. Operator commands (hold, resume, reel in, wait +15 s, return to hub) never override safety:
-*Force lower* is not offered, and the battery reserve cannot be crossed.
-
-## 8. Environment design (user as environment designer)
-
-The **Simulation board** (right column, same place on every page):
-
-| Group | Control |
-|---|---|
-| City | **Building cluster** — High-rise heavy · Low-rise heavy · Mixed / interleaved (a red circle on the Map shows the radius) |
-| Orders | **Orders count** (9–60 orders per 10 minutes) · **Urgent ratio** (0–100 %) · **Delivery radius** (80–300 m; shown as a green circle only while adjusting) |
-| Agents | **Pigeon flocks** · **Pedestrians** · **Dogs** · **Customer reply rate** |
-| Weather | **Gust frequency** (there is no steady wind) |
-| Agent memory | **Fresh / Retained** |
-| Run | Seed · Pause / 1× / Reset · **Apply & restart** (one global apply) |
-
-Battery, hover budget, timeouts, backup spots and all per-scene parameters are code constants (`world.js`).
-
-**Comparison.** The scorecard (average wait for the operator by tier, longest wait, fleet time on hold, delivered / backup / aborted %,
-redeliveries, closest approach in tier ① events, events per minute, peak queue length) is kept for the last two runs with
-their settings and shown side by side. Variants are never generated automatically: the user changes the environment and
-runs again.
+* **Planner**: the density centres (or a preset). **Operator**: drones 3–14, agent memory, flight trails. Seed is fixed per plan.
+* **Report**: the last three runs side by side: the city with its drop points and incidents, homes and orders, % in
+  residents' hands, order → hands minutes, drop points by type, how far residents walk and how many floors they ride,
+  fairness by home type (houses / mid-rises / towers), fleet busy % with a Gantt chart per drone, events by type; ▲ / ▼
+  against the run to the left. A run of the same plan as an earlier one is labelled *same plan as run N* (with *memory from
+  run N* when memory is retained), so the difference between them reads as what the drones learned.
+* **Memory**: any of those runs on the plan, with flight tracks and events as icons × count; clicking one replays that
+  moment (re-simulated, since the world is deterministic), with play / pause and a timeline to drag.
 
 ## 9. Parameters grounded in public figures
 
 | Parameter | Value | Reference |
 |---|---|---|
-| Ceiling | 120 m | FAA Part 107: 400 ft AGL |
-| Cruise height | 50 m (more where buildings require) | Wing: typically ~150 ft |
+| Cruise height | 50 m, more over tall buildings | Wing: typically ~150 ft |
 | Cruise speed | 20 m/s | Wing ~60 mph, Zipline P2 ~70 mph (conservative urban value) |
 | Delivery hover + tether | 7 m | Wing: ~7 m (23 ft) hover, package lowered on a tether |
-| People clearance | detect within 13 m of the drop, 2 m safe | Wing asks customers to stay ~2 m (6 ft) away |
 | Hover budget | 75 s | Wing ~30 s, Zipline ~75 s over the home |
-| Drone separation, pigeon buffer, gust limits | simulation assumptions | no public standard found |
+| Walk to a locker | ≤ 200 m | a common target for parcel-locker networks (a few minutes' walk) |
+| Order rate, locker capacity, separation | simulation assumptions | no public standard found |
 
-## 10. Decisions made while building v2
+## 10. Known limits and open questions
 
-* **Parade.** The balloon (a moving obstacle at 70 m) is avoided automatically: within 40 m a drone backs off and holds until
-  the balloon has passed (logged as `PARADE`, not an operator event). The crowd reservation zones are not drawn.
-* **Orders count** was reinterpreted as an arrival rate (per 10 minutes) so that the model can run non-stop *and* the setting
-  still changes the load; at the top of the range the nine drones are saturated and a queue builds up.
-
-* **Branch.** The work stayed on `claude/03-semantic-model-delivery-system` (as asked) instead of a new `last-10m-v2` branch.
-* **v1 engine kept.** `sim.js` (the nine scripted scenes) and its tests stay as the reference of the state machine and the
-  response ladder; `world.js` is the v2 engine. `scenes.js` still supplies the hub and the scale.
-* **Addresses.** An order goes to the front pad of any parcel inside the radius except the hub block, the two sensitive
-  facilities and ponds; there are no per-customer houses.
-* **Pedestrians and dogs** are agents with their own simple behaviour: pedestrians re-target (70 %) toward an address a
-  drone is about to serve, dogs have a home address and run out when a drone lowers there (85 % per order). Both are
-  seeded, so more of them means more events.
-* **Confetti** appears when a drone descends at an address near the parade route (probability ∝ proximity), in addition to
-  scheduled clouds along the route.
-* **One event per drone at a time.** A drone that already handles an event yields to a higher-priority drone silently.
-* **Silent customer.** A customer that does not reply at the first attempt gets a fresh chance on redelivery.
-* **Score.** A single number is shown for quick comparison (100 − a penalty for time drones spent on hold waiting for the
-  operator, ② weighted double, and for aborted orders); every component is shown next to it.
+* **High saturates any fleet.** About 240 orders per shift against at most 14 drones: most orders are still waiting at the end.
+  This is the finding the model is built to show, but the report should say it plainly.
+* **Low is quiet.** About 60 homes give 3–4 orders per shift; few events happen.
+* **Mid-rises never get a rooftop**, even at 8 floors; their residents always walk to a locker.
+* Pedestrians follow lanes and do not avoid each other; pigeons fly over every roof on their line rather than between buildings.

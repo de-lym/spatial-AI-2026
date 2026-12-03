@@ -1,49 +1,30 @@
-// Last 10m v2 — ONE shared city, nine fixed drones (D-01 … D-09), a stream of orders, nine event types and a human
-// operator who has to triage. Pure JS (no three.js): runs in node tests as well as in the browser. Deterministic for a
-// given seed + settings: every random draw comes from a seeded stream and none of them depends on operator input,
-// except what the operator decides to do about it.
+// Last 10m v3 — the density city. One city, drawn by the user as density centres on a plan (plan.js) and played in three stages;
+// the city's lots decide households, orders, shops, hubs and drop points (private yard spots, rooftops, ground lockers). A fleet of
+// drones (size set by the user) delivers; residents walk to lockers to collect. There is no operator: every event has a fixed rule.
+// Pure JS (no three.js): runs in node tests as well as in the browser. Deterministic for a given plan, stage and seed.
 // Units: scene units (1 u = 5 m), seconds. Ground top = SLAB. x east, z south, y up.
 //
-// The nine v1 scenes became nine event types:
-//   A1 dog on drop zone · A2 car on pad · A3 pedestrian in descent zone · B1 pigeon flock · B2 two-drone conflict
-//   B3 gust toward building · C1 sensor occluded · C2 customer silent · C3 sudden no-fly zone
-// and they are sorted into three urgency tiers (see TIER):
-//   ① Critical  — the drone protects people on its own (stops, reels up, holds, yields) and carries on when the danger has gone.
-//                 The operator is told and may override (backup spot, send home, swap the conflict rule), but nothing waits for them.
-//   ② Urgent / ③ Can wait — the drone stops in a safe hover and STAYS ON HOLD until the operator decides. Nothing is decided for
-//                 them; waiting time is what it costs. (Only the battery reserve can still send a forgotten drone home.)
+// Events (all automatic): pedestrian in the descent zone · dog on the drop spot · car on the spot · pigeon flock · two-drone conflict ·
+// sensor occluded by parade confetti · no-fly zone (sensitive lots, the parade). Tiers are kept only to colour them.
 
 import { SCALE_M, HUB } from './scenes.js';
 import { CONST, levelRank, LEVEL_TEXT } from './sim.js';
 import { PARADE_ROUTE, PARADE, balloonAt } from '../parade-environment.js';
+import { buildLots, approxObstacles, generateInfra, DEFAULT_PLAN, PAD_DZ as PLAN_PAD_DZ, blockId, sidewalkPath, sidewalkU, WALK_MAX_U } from './plan.js?v=36';
 
 const { SLAB, CRUISE, HOVER, DETECT_U } = CONST;
 export { LEVEL_TEXT };
 
 // ------------------------------------------------------------------ board / settings
-export const PRESETS = [
-  { id: 'high', label: 'High-rise heavy' },
-  { id: 'low', label: 'Low-rise heavy' },
-  { id: 'mixed', label: 'Mixed / interleaved' },
-];
-export const BOARD = [
-  { group: 'Orders', key: 'orders', label: 'Orders count', unit: '/10 min', min: 9, max: 60, step: 1, def: 30 },
-  { group: 'Orders', key: 'urgentPct', label: 'Urgent ratio', unit: '%', min: 0, max: 100, step: 5, def: 25 },
-  { group: 'Orders', key: 'radiusM', label: 'Delivery radius', unit: 'm', min: 80, max: 300, step: 10, def: 200 },
-  { group: 'Agents', key: 'flocks', label: 'Pigeon flocks', unit: '', min: 0, max: 6, step: 1, def: 2 },
-  { group: 'Agents', key: 'pedestrians', label: 'Pedestrians', unit: '', min: 0, max: 12, step: 1, def: 4 },
-  { group: 'Agents', key: 'dogs', label: 'Dogs', unit: '', min: 0, max: 8, step: 1, def: 3 },
-  { group: 'Agents', key: 'replyPct', label: 'Customer reply rate', unit: '%', min: 0, max: 100, step: 5, def: 70 },
-  { group: 'Weather', key: 'gustPerMin', label: 'Gust frequency', unit: '/min', min: 0, max: 6, step: 0.5, def: 2 },
-  { group: 'Shift', key: 'shiftMin', label: 'Shift length', unit: 'min', min: 5, max: 20, step: 1, def: 10 },
-];
-export const DEFAULT_SETTINGS = { ...Object.fromEntries(BOARD.map((b) => [b.key, b.def])), preset: 'mixed', memory: 'retained', seed: 2026 };
+export const PRESETS = [];
+export const BOARD = [{ group: 'Fleet', key: 'drones', label: 'Drones', unit: '', min: 3, max: 14, step: 1, def: 9 }];
+export const ORDERS_PER_HH = 0.05;        // orders per household per 10 minutes
+export const DEFAULT_SETTINGS = { drones: 9, memory: 'retained', seed: 2026, shiftMin: 10, stage: 3, ordersPerHH: ORDERS_PER_HH, urgentPct: 0, replyPct: 100, gustPerMin: 0, radiusM: 1000 };
 
 // ------------------------------------------------------------------ event hierarchy
-export const TIER = { ped: 1, conflict: 1, nofly: 1, gust: 1, dog: 2, pigeon: 2, occluded: 2, car: 3, silent: 3 };
+export const TIER = { ped: 1, conflict: 1, nofly: 1, dog: 2, pigeon: 2, occluded: 2, car: 3 };
 export const TIER_NAME = { 1: 'Critical', 2: 'Urgent', 3: 'Can wait' };
-export const TITLE = { ped: 'Pedestrian in descent zone', conflict: 'Two-drone conflict', nofly: 'Sudden no-fly zone', gust: 'Gust toward building',
-  dog: 'Dog on drop zone', pigeon: 'Pigeon flock in path', occluded: 'Sensor occluded', car: 'Car parked on pad', silent: 'Customer silent' };
+export const TITLE = { ped: 'Pedestrian in descent zone', conflict: 'Two-drone conflict', nofly: 'No-fly zone', dog: 'Dog on drop spot', pigeon: 'Pigeon flock in path', occluded: 'Confetti blinds the sensor', car: 'Car on the drop spot', gust: 'Gust', silent: 'Customer silent' };
 export const SCENE_OF = { dog: 'A1', car: 'A2', ped: 'A3', pigeon: 'B1', conflict: 'B2', gust: 'B3', occluded: 'C1', silent: 'C2', nofly: 'C3' };
 export const EVENT_TYPES = Object.keys(TIER);
 
@@ -70,8 +51,16 @@ const routePoint = (u) => { const L = ROUTE.length - 1, f = u * L, i = Math.min(
  *   obstacles: [{x0,x1,z0,z1,h}] buildings   low: [{x,z,r,h}] trees, lamp posts, signals   roads: road centre lines (both axes)
  *   tiles: [{cx,cz,landUse,name}]   memory: { landmarks: {addressKey: true} } (mutated)
  */
-export function createWorld(input = {}, { obstacles = [], low = [], roads = null, tiles = [], memory = {}, plan = null } = {}) {
+export function createWorld(input = {}, { obstacles = null, low = [], roads = null, tiles = [], memory = {}, plan = null, city = null } = {}) {
   const P = { ...DEFAULT_SETTINGS, ...input };
+  if (!city) {                                            // no city given (node tests): the default plan at the requested stage, with approximate buildings
+    const lots = buildLots({ ...DEFAULT_PLAN, seed: P.seed, centres: input.centres ?? DEFAULT_PLAN.centres }, P.stage ?? 3);
+    obstacles ??= approxObstacles(lots);
+    city = { lots, ...generateInfra(lots, { obstacles, low, drones: P.drones }) };
+  }
+  obstacles ??= approxObstacles(city.lots);
+  if (!tiles.length) tiles = city.lots.map((l) => ({ id: blockId(l.i, l.j), cx: l.cx, cz: l.cz, landUse: l.kind === 'house' || l.kind === 'mid' ? 'housing' : l.kind === 'tower' ? 'cbd' : l.kind === 'park' || l.kind === 'pond' ? 'park' : l.kind === 'hub' ? 'logistics' : 'sensitive', name: l.name }));
+  const N = Math.max(1, city.fleet ?? P.drones);
   const seedOf = (k) => rng(((P.seed >>> 0) * 31 + k * 7919) >>> 0);
   const Rord = seedOf(1), Rped = seedOf(2), Rdog = seedOf(3), Rfl = seedOf(4), Rgust = seedOf(5), Rzone = seedOf(6), Rconf = seedOf(7);
   if (P.memory === 'fresh') memory.landmarks = {};
@@ -79,11 +68,11 @@ export function createWorld(input = {}, { obstacles = [], low = [], roads = null
 
   // ---- addresses: the front pad of every parcel inside the delivery radius (the hub block, sensitive facilities and ponds excluded)
   const tilesByKey = new Map(tiles.map((t) => [`${Math.round(t.cx / 16)},${Math.round(t.cz / 16)}`, t]));
-  const radiusU = P.radiusM / SCALE_M;
+  const radiusU = 44;
   const ctxOf = (a) => {
     let low = 0, tall = 0, n = 0;
     for (let i = -1; i <= 1; i++) for (let j = -1; j <= 1; j++) { const t = tilesByKey.get(`${Math.round(a.tile.cx / 16) + i},${Math.round(a.tile.cz / 16) + j}`); if (!t) continue; n++; if (t.landUse === 'housing') low++; if (t.landUse === 'cbd') tall++; }
-    return { lowShare: n ? low / n : 0, tallShare: n ? tall / n : 0, paradeNear: clamp(1 - paradeDistance(a) / 12, 0, 1) };
+    return { lowShare: a.lot?.kind === 'house' ? 1 : n ? low / n * 0.5 : 0, tallShare: a.lot?.kind === 'tower' ? 1 : n ? tall / n * 0.5 : 0, paradeNear: clamp(1 - paradeDistance(a) / 12, 0, 1) };
   };
   const clearPad = (x, z) => !obstacles.some((o) => x > o.x0 - 1.3 && x < o.x1 + 1.3 && z > o.z0 - 1.3 && z < o.z1 + 1.3);   // a pad (and its backup spot) is never inside or hard against a building
   // ---- low obstacles: trees, lamp posts, signals. Lower than any cruise level, but taller than a drone hovering at 7 m
@@ -94,13 +83,18 @@ export function createWorld(input = {}, { obstacles = [], low = [], roads = null
   const lowNeed = (ax, az, bx, bz) => { let n = 0; for (const t of low) if (t.h + 0.45 > n && segDist(t, { x: ax, z: az }, { x: bx, z: bz }) < t.r + DRONE_R) n = t.h + 0.45; return n; };
   const BACKUP_TRY = [[BACKUP_DX, 0], [-BACKUP_DX, 0], [-2.4, -1.4], [2.4, -1.4], [0, -2.6], [-2, 0], [2, 0]];
   const backupSpot = (x, z) => { for (const [dx, dz] of BACKUP_TRY) if (clearSpot(x + dx, z + dz)) return { x: x + dx, z: z + dz }; return null; };
-  const isShop = (t) => /commercial block/i.test(t.name || '');
-  const shops = tiles.filter(isShop).map((t) => ({ id: String(t.name).match(/^(R\d+)/)?.[1] ?? t.id, name: String(t.name).replace(/\s*\(commercial block\)/i, ''), key: `${t.cx},${t.cz}`, x: t.cx, z: t.cz + PAD_DZ }));   // restaurants / shops: where the goods are picked up
-  let all = tiles.filter((t) => !(t.cx === 0 && t.cz === 0) && t.landUse !== 'sensitive' && !isShop(t) && !/pond/i.test(t.name || '') && clearSpot(t.cx, t.cz + PAD_DZ))
-    .map((t) => ({ key: `${t.cx},${t.cz}`, x: t.cx, z: t.cz + PAD_DZ, tile: t, name: t.name || t.id, id: t.id, backup: backupSpot(t.cx, t.cz + PAD_DZ) }));
-  all.sort((a, b) => hyp(a, HUB) - hyp(b, HUB));
-  let addresses = all.filter((a) => hyp(a, HUB) <= radiusU);
-  if (addresses.length < 4) addresses = all.slice(0, 4);   // the parcel grid is 80 m apart: with a very small radius the four nearest addresses are used
+  // ---- destinations: every inhabited lot orders to its drop point (its own yard spot, its own roof, or a shared locker)
+  const shops = (city.shops ?? []).map((q) => ({ ...q }));
+  const pointById = new Map(city.points.map((q) => [q.id, q]));
+  const lotByKey = new Map(city.lots.map((l) => [l.key, l]));
+  let addresses = city.lots.filter((l) => l.households > 0 && city.assign[l.key]).map((l) => {
+    const pt = pointById.get(city.assign[l.key]);
+    return { key: l.key, x: pt.x, z: pt.z, y: pt.y ?? 0, type: pt.type, point: pt, door: { x: l.cx, z: l.cz + PLAN_PAD_DZ }, lot: l, households: l.households, walkU: city.walk?.[l.key] ?? 0,
+      name: pt.type === 'private' ? l.name : pt.type === 'rooftop' ? `Roof of ${l.name}` : `Locker ${pt.id} (for ${blockId(l.i, l.j)})`, id: blockId(l.i, l.j), tile: tilesByKey.get(`${Math.round(l.cx / 16)},${Math.round(l.cz / 16)}`) ?? { cx: l.cx, cz: l.cz },
+      backup: pt.type === 'private' ? backupSpot(pt.x, pt.z) : null };
+  });
+  const lockers = city.points.filter((q) => q.type === 'locker');
+  const totalHH = addresses.reduce((s, a) => s + a.households, 0);
   for (const a of addresses) a.ctx = ctxOf(a);
 
   // ---- orders (all random draws of an order come from its own stream, so board changes never reshuffle other orders)
@@ -108,16 +102,20 @@ export function createWorld(input = {}, { obstacles = [], low = [], roads = null
   // keep coming for as long as the simulation runs, so the drones keep circulating until the user pauses it.
   const orders = []; let orderNo = 0;
   function makeOrder() {
-    const i = orderNo++, rr = rng(((P.seed >>> 0) * 13 + i * 97 + 5) >>> 0), a = addresses[Math.floor(rr() * addresses.length)];
-    const urgent = rr() < P.urgentPct / 100, shop = shops.length ? shops[Math.floor(rr() * shops.length)] : null;
-    const o = { id: i + 1, addr: a, shop, prepS: 2 + rr() * 4, urgent, confettiRoll: rr(), confettiDur: 20 + rr() * 10, status: 'queued', tries: 0, drone: null, tAssigned: null, tDone: null, outcome: null, redelivered: false,
-      car: rr() < 0.02 + 0.45 * a.ctx.lowShare, carStay: 60 + rr() * 110, carUntil: Infinity, needConfirm: rr() < 0.6, replyRoll: rr(), replyRoll2: rr(), replyDelay: 4 + rr() * 22, dogAttn: rr() < 0.1 + 0.85 * a.ctx.lowShare, backupOK: !!a.backup && rr() < 0.3 };
-    o.collectDelay = 30 + rr() * 60;                      // the customer comes out and takes the parcel in after this long
+    const i = orderNo++, rr = rng(((P.seed >>> 0) * 13 + i * 97 + 5) >>> 0);
+    let u = rr() * totalHH, a = addresses.at(-1); for (const q of addresses) { u -= q.households; if (u <= 0) { a = q; break; } }     // a household orders: denser lots order more
+    const shop = shops.length ? shops.map((q) => ({ q, d: Math.hypot(q.x - a.door.x, q.z - a.door.z) + rr() * 10 })).sort((x, y) => x.d - y.d)[0].q : null;   // usually a shop nearby
+    const priv = a.type === 'private';
+    const o = { id: i + 1, addr: a, shop, prepS: 2 + rr() * 4, urgent: false, confettiRoll: rr(), confettiDur: 20 + rr() * 10, status: 'queued', tries: 0, drone: null, tAssigned: null, tDone: null, outcome: null, redelivered: false, tCreated: S0.t,
+      car: priv && rr() < 0.22, carStay: 40 + rr() * 60, carUntil: Infinity, needConfirm: false, replyRoll: 0, replyRoll2: 0, replyDelay: 0, dogAttn: priv && rr() < 0.6, backupOK: true };
+    o.collectDelay = priv ? 30 + rr() * 60 : a.type === 'rooftop' ? 20 + (a.point.floors ?? 15) * 3 : Infinity;   // yard: taken in · roof: down by lift · locker: when the resident gets there
+    o.pickupDelay = 10 + rr() * 30;                       // a locker parcel: the resident sets off this long after the notification
     orders.push(o); return o;
   }
   const S0 = { t: 0 };
   /** an earlier parcel that is still lying at this spot (the customer has not taken it in yet) */
-  const parcelAt = (p, except) => orders.find((x) => x !== except && x.dropAt && S.t < x.tDone + x.collectDelay && Math.hypot(x.dropAt.x - p.x, x.dropAt.z - p.z) < 0.45) ?? null;
+  const parcelAt = (p, except) => orders.find((x) => x !== except && x.dropAt && S.t < x.tDone + x.collectDelay && Math.hypot(x.dropAt.x - p.x, x.dropAt.z - p.z) < 0.45 && Math.abs((x.dropAt.y ?? 0) - (p.y ?? 0)) < 1) ?? null;
+  P.orders = Math.max(1, Math.round(P.ordersPerHH * totalHH));       // orders per 10 minutes follow the households
   const Rarr = seedOf(9), GAP = 600 / P.orders;
   let nextArrival = 0;
   function arrivals() { while (S.t >= nextArrival) { makeOrder(); nextArrival += nextArrival === 0 ? GAP * 0.3 : GAP * (0.55 + 0.9 * Rarr()); } }
@@ -132,23 +130,18 @@ export function createWorld(input = {}, { obstacles = [], low = [], roads = null
   const ROADS_X = uniq(roads ?? tiles.flatMap((t) => [t.cx - 8, t.cx + 8])), ROADS_Z = uniq(roads ?? tiles.flatMap((t) => [t.cz - 8, t.cz + 8]));
   const nearest = (arr, v) => arr.reduce((b, r) => (Math.abs(r - v) < Math.abs(b - v) ? r : b), arr[0] ?? 0);
   const laneFront = (a) => ({ x: a.x, z: nearest(ROADS_Z.filter((r) => r > a.z), a.z + 2.9) - LANE });   // the pavement lane in front of a pad
-  function walkPath(from, a) {
-    const g = laneFront(a), pts = [];
-    const rx = nearest(ROADS_X, from.x), rz = nearest(ROADS_Z, from.z);
-    if (Math.abs(from.x - rx) < Math.abs(from.z - rz)) {               // nearer a north–south road: step onto it, walk to the goal's row
-      const lx = rx + Math.sign(from.x - rx || 1) * LANE;
-      pts.push({ x: lx, z: from.z }, { x: lx, z: g.z });
-    } else {                                                            // nearer an east–west road: step onto it, go to a north–south road near the goal
-      const lz = rz + Math.sign(from.z - rz || 1) * LANE; pts.push({ x: from.x, z: lz });
-      if (Math.abs(lz - g.z) > 0.05) { const vx = nearest(ROADS_X, a.x), lx = vx + Math.sign(from.x - vx || 1) * LANE; pts.push({ x: lx, z: lz }, { x: lx, z: g.z }); }
-    }
-    pts.push(g, { x: a.x, z: a.z });
-    return pts.filter((p, i) => i === 0 ? Math.hypot(p.x - from.x, p.z - from.z) > 0.02 : Math.hypot(p.x - pts[i - 1].x, p.z - pts[i - 1].z) > 0.02);
-  }
+  const walkPath = (from, a) => sidewalkPath(from, a, ROADS_X, ROADS_Z);
+  const houseAddrs = addresses.filter((a) => a.type === 'private'), houseHH = houseAddrs.reduce((s, a) => s + a.households, 0);
+  P.pedestrians = clamp(Math.round(totalHH / 60) + 2, 2, 16);          // people on the street follow the households
+  P.dogs = houseAddrs.length ? clamp(Math.round(houseHH / 5), 1, 8) : 0; // dogs live in houses with yards
+  P.flocks = clamp(city.lots.filter((l) => l.kind === 'park' || l.kind === 'pond').length - 1, 1, 4);   // pigeons around the parks
   const peds = Array.from({ length: P.pedestrians }, (_, k) => { const a = pickAddr(Rped, (x) => 0.4 + x.ctx.paradeNear + 0.6 * x.ctx.tallShare), f = laneFront(a), off = (Rped() - 0.5) * 6; return { id: `P${k + 1}`, kind: 'person', x: f.x + off, z: f.z, goal: a, path: null, wait: Rped() * 4, phase: Rped() * 6, heading: 0, speed: 0.7 + Rped() * 0.3 }; });
   const dogYard = (a) => a.backup ?? { x: a.x, z: a.z - 1.6 };            // a dog lives in the yard next to the drop spot
-  const dogs = Array.from({ length: P.dogs }, (_, k) => { const a = pickAddr(Rdog, (x) => 0.5 + x.ctx.lowShare * 2), y = dogYard(a); return { id: `G${k + 1}`, kind: 'dog', home: a, x: y.x, z: y.z + 0.4, state: 'roam', t0: 0, stay: 0, heading: 0, k, forOrder: null }; });
+  const dogs = Array.from({ length: P.dogs }, (_, k) => { const a = houseAddrs[Math.floor(Rdog() * houseAddrs.length)], y = dogYard(a); return { id: `G${k + 1}`, kind: 'dog', home: a, x: y.x, z: y.z + 0.4, state: 'roam', t0: 0, stay: 0, heading: 0, k, forOrder: null }; });
+  /** the tallest roof under a flock's whole line (its birds spread ±1.6 u around it) */
+  const roofAlong = (f) => { let top = 0; for (let k = -62; k <= 62; k += 0.5) { const x = f.dx * k - f.dz * f.lat, z = f.dz * k + f.dx * f.lat; for (const b of obstacles) if (x > b.x0 - 2.6 && x < b.x1 + 2.6 && z > b.z0 - 2.6 && z < b.z1 + 2.6) top = Math.max(top, (b.y0 ?? 0) + b.h); } return top; };
   const flocks = Array.from({ length: P.flocks }, (_, k) => { const th = Math.floor(Rfl() * 4) * Math.PI / 2 + (Rfl() - 0.5) * 0.5; return { id: `F${k + 1}`, n: 4 + Math.floor(Rfl() * 3), dx: Math.cos(th), dz: Math.sin(th), lat: (Rfl() - 0.5) * 2 * Math.min(44, radiusU * 0.85), off: Rfl() * 120, speed: 2.2 + Rfl() * 0.8, y: SLAB + 9 + Rfl() * 7 }; });
+  for (const f of flocks) f.y = Math.max(f.y, SLAB + roofAlong(f) + 2.5);   // a flock flies in a straight line, so it crosses over every roof on its line, never through a building
   const flockBirds = (t) => { const out = []; for (const f of flocks) { const s = ((t * f.speed + f.off) % 120) - 60; for (let i = 0; i < f.n; i++) out.push({ id: `${f.id}b${i}`, flock: f.id, x: f.dx * s - f.dz * f.lat + (i % 3 - 1) * 1.6, z: f.dz * s + f.dx * f.lat + (Math.floor(i / 3) - 0.5) * 1.6, y: f.y + Math.sin(t * 5 + i) * 0.15, flap: t * 14 + i }); } return out; };
 
   // ---- environment schedules (fixed by the seed; the board only changes how many / how often)
@@ -157,9 +150,12 @@ export function createWorld(input = {}, { obstacles = [], low = [], roads = null
   function extendSchedules(until) {                       // generated on demand, so the world can run for ever
     const rate = P.gustPerMin / 60;
     if (rate > 0) while (gT < until) { gT += -Math.log(1 - Rgust()) / rate; const d = 6 + Rgust() * 4; gusts.push({ t0: +gT.toFixed(2), t1: +(gT + d).toFixed(2), ang: Rgust() * Math.PI * 2, v: 9 + Rgust() * 7 }); gT += d; }
-    while (zT < until) { const onRoute = Rzone() < 0.6, c = onRoute ? routePoint(Rzone()) : (() => { const a = addresses[Math.floor(Rzone() * addresses.length)]; return { x: a.x, z: a.z - 2 }; })(); const dur = 20 + Rzone() * 15; zones.push({ id: `Z${++zoneNo}`, t0: +zT.toFixed(1), t1: +(zT + dur).toFixed(1), x: c.x, z: c.z, r: 3.5 + Rzone() * 2 }); zT += 18 + Rzone() * 14; }
-    // confetti: a burst fired from the parade route now and then (about one minute apart); it rises, flutters down and settles
-    while (cT < until) { const c = routePoint(Rconf()), dur = 14 + Rconf() * 8; clouds.push({ id: `C${++cloudNo}`, t0: +cT.toFixed(1), t1: +(cT + dur).toFixed(1), x: c.x, z: c.z, r: 4, top: 5 }); cT += dur + 45 + Rconf() * 45; }
+    // no-fly zones: over a sensitive lot (an event at the school / care centre), or around the parade where it is passing
+    while (zT < until) { const sens = city.lots.filter((l) => l.kind === 'civic' || l.kind === 'care'), onSens = sens.length && Rzone() < 0.5, b = balloonAt(zT, true), l = sens[Math.floor(Rzone() * sens.length)];
+      const c = onSens ? { x: l.cx, z: l.cz } : { x: b.x, z: b.z }, dur = 20 + Rzone() * 15; zones.push({ id: `Z${++zoneNo}`, t0: +zT.toFixed(1), t1: +(zT + dur).toFixed(1), x: c.x, z: c.z, r: onSens ? 6 : 4.5, kind: onSens ? 'sensitive' : 'parade' }); zT += 30 + Rzone() * 25; }
+    // confetti: thrown from the parade right behind the balloon, about once a minute; it rises, flutters down and settles there
+    while (cT < until) { const b0 = balloonAt(cT, true), b1 = balloonAt(cT + 1, true), L = Math.hypot(b1.x - b0.x, b1.z - b0.z) || 1, dur = 14 + Rconf() * 8;
+      clouds.push({ id: `C${++cloudNo}`, t0: +cT.toFixed(1), t1: +(cT + dur).toFixed(1), x: b0.x - (b1.x - b0.x) / L * 5, z: b0.z - (b1.z - b0.z) / L * 5, r: 4, top: 5 }); cT += dur + 40 + Rconf() * 40; }
     for (const list of [gusts, zones, clouds]) while (list.length > 24 && list[0].t1 < until - 200) list.shift();   // old entries are forgotten
   }
   let zoneNo = 0, cloudNo = 0;
@@ -169,18 +165,16 @@ export function createWorld(input = {}, { obstacles = [], low = [], roads = null
   // ---- state
   const S = {
     P, t: 0, done: false, endedBy: null, orders, drones: [], events: [], agents: { peds, dogs }, flocks, gusts, zones, clouds, addresses,
-    log: [], queuePeak: 0, series: [], completed: 0, seq: 0, nextDeparture: 0, landLock: 0, shops,
+    log: [], queuePeak: 0, series: [], completed: 0, seq: 0, nextDeparture: {}, landLock: {}, shops, city, hubs: city.hubs, points: city.points,
   };
   extendSchedules(120); arrivals();
-  // home slots: on the plaza land around the Dispatch Tower (never on a road), outside the tower's clearance box and clear of the plaza trees, ≥ 2.8 u apart
-  const HOME_SLOTS = [[-2.8, -5.2], [0, -5.2], [2.8, -5.2], [-2.8, 5.2], [0, 5.2], [2.8, 5.2], [-5.2, -1.4], [-5.2, 1.4], [5.2, 0]];
-  const home = (i) => ({ x: HOME_SLOTS[i % 9][0], z: HOME_SLOTS[i % 9][1] });
-  for (let i = 0; i < N_DRONES; i++) {
-    const h = home(i);
-    S.drones.push({ id: `D-0${i + 1}`, idx: i, x: h.x, y: SLAB, z: h.z, home: h, phase: 'idle', visible: true, order: null, target: null, cruise: CRUISE, drop: 0, speedK: 1, battery: 100,
+  // drones: each hub gets its share of the fleet (plan.js) and its own landing slots (plaza land, or the corners of a roof)
+  { let i = 0; for (const h of city.hubs) for (let k = 0; k < (h.drones ?? 0) && i < N; k++, i++) {
+    const sl = h.slots[k % h.slots.length], home = { x: sl.x, z: sl.z, y: sl.y ?? h.y ?? 0, hub: h.id };
+    S.drones.push({ id: `D-${String(i + 1).padStart(2, '0')}`, idx: i, hub: h.id, x: home.x, y: SLAB + home.y, z: home.z, home, phase: 'idle', visible: true, order: null, target: null, cruise: CRUISE, drop: 0, speedK: 1, battery: 100,
       held: false, hold: false, event: null, timer: 0, waitT: 0, hover: 0, px: 0, pz: 0, readyAt: 0, level: 'L0', maxLevel: 'L0', levelReason: 'At hub', route: [], routeLog: 0,
       log: [], series: [], know: null, lmCount: 0, confirmed: false, approved: false, delivered: false, yieldFor: null, yieldCap: 0, lastCheck: [], zoneSeen: new Set(), distanceM: 0, scanned: false, seenAt: -99 });
-  }
+  } }
   const droneOf = (id) => S.drones.find((d) => d.id === id);
   const lmKey = (o) => o.addr.key;
   const custReplies = (o) => (o.tries === 0 ? o.replyRoll : o.replyRoll2) < P.replyPct / 100;   // monotonic in the reply rate; a second attempt gets a fresh chance
@@ -240,7 +234,7 @@ export function createWorld(input = {}, { obstacles = [], low = [], roads = null
     const T = d.target, o = d.order; if (!T || !o) return { ok: false, list: [], blockers: {} };
     if (T.shop) return { ok: true, list: [], blockers: { dyn: [], carBlock: false, fresh: true } };   // at the shop there is nothing to verify
     const known = isKnown(o) || d.lmCount > 0.5;
-    const seenDyn = [...peds, ...dogs].filter((a) => hyp(a, T) <= (a.kind === 'dog' ? DOG_ZONE : PED_ZONE) && watchedBy(d, a));
+    const seenDyn = (T.y ?? 0) > 0.5 ? [] : [...peds, ...dogs].filter((a) => hyp(a, T) <= (a.kind === 'dog' ? DOG_ZONE : PED_ZONE) && watchedBy(d, a));
     const fresh = S.t - d.seenAt <= FRESH_S;
     const birds = flockBirds(S.t).filter((b) => dist3(b, { x: d.x, y: d.y, z: d.z }) < 1.5);
     const carBlock = o.car && S.t < o.carUntil && !T.backup;
@@ -277,20 +271,17 @@ export function createWorld(input = {}, { obstacles = [], low = [], roads = null
     const base = TIER[type], urgent = d.order.urgent, tier = urgent ? Math.max(1, base - 1) : base;      // an urgent order raises the tier by one
     // status: 'auto' = critical, handled by the drone itself (it carries on when the danger has gone; the operator may override)
     //         'open' = urgent / can wait: the drone holds in a safe hover until the operator decides — nothing is decided for them
-    const ev = { id: `E${S.events.length + 1}`, type, base, tier, urgent, drone: d.id, order: d.order.id, opened: S.t, status: tier === 1 ? 'auto' : 'open',
+    const ev = { id: `E${S.events.length + 1}`, type, base, tier, urgent, drone: d.id, order: d.order.id, opened: S.t, status: 'auto', where: d.order.addr.type,
       resolvedBy: null, resolvedAt: null, reaction: null, option: null, pos: { x: d.x, z: d.z }, closestM: null, autoSafe: tier === 1, safeAction: null, clearNow: false, ...extra };
     ev.options = optionsFor(ev, d);
     S.events.push(ev); d.event = ev;
     ev.safeAction = safetyAction(d, ev);                  // safety is never left to the human: the drone acts first
-    if (tier === 1) {
-      if (type === 'conflict') applyOption(d, ev, 'rule');                // the priority rule applies at once: one drone yields, the other passes
-      else { ev.waiting = true; if (['pigeon', 'gust', 'nofly'].includes(type)) { d.held = true; d.heldBy = ev.id; } }
-      setLevel(d, 'L3', `${TITLE[type]} — handled automatically`);
-      log(d, 'EVENT', `${TITLE[type]} — ① critical; ${ev.safeAction}. It continues by itself when it is safe.`, { eventId: ev.id, tier });
-    } else {
-      setLevel(d, 'H', TITLE[type]);
-      log(d, 'EVENT', `${TITLE[type]} — tier ${tier} (${TIER_NAME[tier]}); ${ev.safeAction}. On hold until the operator decides.`, { eventId: ev.id, tier });
-    }
+    // no operator: every event follows its fixed rule (see RULE in the README); the drone carries on by itself when it is safe
+    if (type === 'conflict') applyOption(d, ev, 'rule');                  // the lower drone ID goes first, the other yields
+    else { ev.waiting = true; if (['pigeon', 'gust', 'nofly'].includes(type)) { d.held = true; d.heldBy = ev.id; } }
+    setLevel(d, 'L3', `${TITLE[type]} — rule applied`);
+    log(d, 'EVENT', `${TITLE[type]}: ${ev.safeAction}.`, { eventId: ev.id, tier });
+    if (type === 'car') fallback(d, ev, 'A car stands on the spot');       // a car does not move soon: go to another spot at once
     return ev;
   }
   function safetyAction(d, ev) {
@@ -315,7 +306,27 @@ export function createWorld(input = {}, { obstacles = [], low = [], roads = null
     setLevel(d, 'L4', reason); log(d, 'ABORT', `${reason} Returning to hub; the order goes back to the queue.`);
     d.phase = 'return'; d.abortedOrder = true; if (d.event) closeEvent(d.event, 'self', 'closed'); d.held = false; d.heldBy = null; d.hold = false; setLevel(d, 'L4', reason);
   }
-  function switchBackup(d, why) { d.target = backupOf(d.order); setLevel(d, 'L3', why); log(d, 'ADAPT', why); d.phase = 'shift'; d.held = false; d.waitT = 0; d.escalated = false; }
+  function switchBackup(d, why, to = backupOf(d.order)) {
+    d.target = to; setLevel(d, 'L3', why); log(d, 'ADAPT', why); d.held = false; d.waitT = 0; d.escalated = false;
+    // a spot right beside: slide over at hover height; anything farther (a locker down the street): climb and fly a planned leg, never through a building
+    if (Math.hypot(to.x - d.x, to.z - d.z) <= 4) d.phase = 'shift';
+    else { d.leg = 'toCustomer'; planLeg(d, { x: to.x, y: Math.max(CRUISE, (to.y ?? 0) + 2.5), z: to.z }); d.phase = 'enter'; }
+  }
+  /** the fixed fallback when a drop spot stays blocked: a yard spot → the backup spot in the yard, else the nearest locker; a locker → the
+   *  next locker; a roof or nothing nearby → back to the hub (the order is sent again) */
+  function fallbackTarget(o, d) {
+    const a = o.addr, here = d.target ?? a;
+    if (a.type === 'private' && a.backup && !here.backup) return { x: a.backup.x, z: a.backup.z, y: 0, name: 'Backup spot', backup: true };
+    const lk = lockers.filter((q) => Math.hypot(q.x - here.x, q.z - here.z) > 1 && sidewalkU(a.door ?? a, q) <= WALK_MAX_U).sort((p, q) => sidewalkU(a.door ?? a, p) - sidewalkU(a.door ?? a, q))[0];   // only a locker the resident can still walk to (≤ 200 m)
+    return lk ? { x: lk.x, z: lk.z, y: 0, name: `Locker ${lk.id}`, backup: true, locker: lk.id } : null;
+  }
+  function fallback(d, ev, why) {
+    if (!d.order || d.delivered || d.abortedOrder) return;
+    const to = fallbackTarget(d.order, d);
+    if (ev) { ev.status = 'resolved'; ev.resolvedBy = 'rule'; ev.resolvedAt = S.t; ev.closedAt = S.t; ev.option = to ? 'backup' : 'return'; if (d.event === ev) d.event = null; if (d.heldBy === ev.id) { d.held = false; d.heldBy = null; } }
+    if (to) { d.approved = true; d.drop > 0.05 ? (d.phase = 'reel') : null; switchBackup(d, `${why}: moving to ${to.name.toLowerCase()}.`, to); }
+    else abort(d, `${why}: no other spot nearby.`);
+  }
 
   function applyOption(d, ev, id) {
     d.held = false; d.heldBy = null;
@@ -353,16 +364,17 @@ export function createWorld(input = {}, { obstacles = [], low = [], roads = null
   const sameShop = (a, b) => a.target?.shop && b.target?.shop && Math.hypot(a.target.x - b.target.x, a.target.z - b.target.z) < 0.5;
   const shopQueueRank = (d) => S.drones.filter((e) => e !== d && e.order && e.phase === 'pickup' && sameShop(e, d) && e.shopArrive < d.shopArrive).length;   // first come, first served at the pad
   const shopRank = (d) => S.drones.filter((e) => e !== d && e.order && (e.leg === 'toShop' || e.phase === 'pickup') && sameShop(e, d) && e.shopSeq < d.shopSeq).length;
-  function nextOrder() { const q = orders.filter((o) => o.status === 'queued'); q.sort((a, b) => (b.urgent - a.urgent) || a.id - b.id); return q[0] ?? null; }
+  // first come, first served — but a drone takes the waiting order nearest to its own hub among the five oldest
+  function nextOrder(d) { const q = orders.filter((o) => o.status === 'queued').sort((a, b) => a.id - b.id).slice(0, 5); if (!d) return q[0] ?? null; return q.sort((a, b) => Math.hypot(a.addr.x - d.home.x, a.addr.z - d.home.z) - Math.hypot(b.addr.x - d.home.x, b.addr.z - d.home.z))[0] ?? null; }
   function assign(d, o) {
     o.status = 'active'; o.drone = d.id; o.tAssigned = S.t; if (o.tries > 0) o.redelivered = true;
     d.shopSeq = ++S.seq; d.order = o; d.carrying = !o.shop; d.pickStep = null; d.leg = o.shop ? 'toShop' : 'toCustomer';
-    d.target = o.shop ? { x: o.shop.x, z: o.shop.z, name: o.shop.name, shop: true } : { x: o.addr.x, z: o.addr.z, name: o.addr.name, original: true };
+    d.target = o.shop ? { x: o.shop.x, z: o.shop.z, y: 0, name: o.shop.name, shop: true } : { x: o.addr.x, z: o.addr.z, y: o.addr.y, name: o.addr.name, original: true };
     d.phase = 'enter'; d.drop = 0; d.hover = 0; d.waitT = 0; d.escalated = false; d.approved = false; d.confirmed = false; d.confettiDone = false; d.lmCount = 0; d.delivered = false; d.abortedOrder = false;
     d.climbOver = false; d.zoneSeen = new Set(); d.route = [{ x: d.x, y: d.y, z: d.z }]; d.routeLog = S.t; d.series = []; d.scanned = false; d.seenAt = -99; d.gustIgnore = 0; d.speedK = 1;
     d.know = { ox: o.addr.x - GRID / 2, oz: o.addr.z - GRID / 2, state: new Uint8Array(GRID * GRID), seen: new Float32Array(GRID * GRID).fill(-99) };
     { const r = o.shop ? shopRank(d) : 0, h = r > 0 ? holdPoint(d, d.target) : null;      // a shop already has a drone coming: fly straight to the holding ring
-      planLeg(d, h ? { x: h.x, y: Math.max(h.y - SLAB, CRUISE + 1.6 * r), z: h.z } : { x: d.target.x, y: CRUISE, z: d.target.z }); }
+      planLeg(d, h ? { x: h.x, y: Math.max(h.y - SLAB, CRUISE + 1.6 * r), z: h.z } : { x: d.target.x, y: Math.max(CRUISE, (d.target.y ?? 0) + 2.5), z: d.target.z }); }
     setLevel(d, 'L0', 'Departed'); d.maxLevel = 'L0';
     log(d, 'DEPART', `${d.id} takes order #${o.id}${o.urgent ? ' (URGENT)' : ''}: ${o.shop ? `pick up at ${o.shop.name}, deliver to ${o.addr.name}` : `deliver to ${o.addr.name}`}, cruising at ${Math.round(d.cruise * SCALE_M)} m.`);
   }
@@ -377,10 +389,10 @@ export function createWorld(input = {}, { obstacles = [], low = [], roads = null
   /** where a drone waits its turn for a busy pad: not on top of it, but on a ring 3.4 u (17 m) around it, its own slot by ID,
    *  at a height that clears the buildings there. Two waiting drones are never in the same column. */
   function holdPoint(d, pad) {
-    const a = d.idx * (Math.PI * 2 / N_DRONES) + 0.35, x = pad.x + Math.cos(a) * 3.4, z = pad.z + Math.sin(a) * 3.4;
+    const a = d.idx * (Math.PI * 2 / Math.max(N, 6)) + 0.35, x = pad.x + Math.cos(a) * 3.4, z = pad.z + Math.sin(a) * 3.4;
     let top = 0;                                           // the whole way out from the pad must be clear, not only the holding point
     for (let k = 0; k <= 8; k++) { const px = pad.x + (x - pad.x) * k / 8, pz = pad.z + (z - pad.z) * k / 8; for (const o of obstacles) if (px > o.x0 - MARGIN_U && px < o.x1 + MARGIN_U && pz > o.z0 - MARGIN_U && pz < o.z1 + MARGIN_U) top = Math.max(top, o.h); }
-    return { x, z, y: SLAB + Math.max(CRUISE, top + 2) };
+    return { x, z, y: SLAB + Math.max(CRUISE, top + 2, (pad.y ?? 0) + 3) };
   }
   /** wait on the holding ring: climb first if needed, then move out level */
   function holdAt(d, pad, dt) { const h = holdPoint(d, pad); if (d.y < h.y - 0.02) { d.y = Math.min(h.y, d.y + VZ * dt * 1.5); return; } goTo(d, h, d.y, dt, 2); }
@@ -398,6 +410,27 @@ export function createWorld(input = {}, { obstacles = [], low = [], roads = null
     d.delivered = true; log(d, 'DELIVERED', outcome === 'delivered' ? `Order #${o.id} delivered at the requested spot.` : `Order #${o.id} delivered at the backup spot (${Math.round(hyp(d.target, o.addr) * SCALE_M)} m away).`);
     setLevel(d, 'L0', 'Delivered');
   };
+  /** after the drop: a yard parcel is taken in, a roof parcel comes down by lift, a locker parcel waits for its resident to walk over */
+  function afterDrop(o) {
+    const at = o.dropAt;
+    if (o.dropType === 'locker') {
+      o.collectDelay = Infinity;
+      peds.push({ id: `W${o.id}`, kind: 'person', picker: true, order: o, x: o.addr.door.x, z: o.addr.door.z, goal: { x: at.x, z: at.z }, path: null, wait: o.pickupDelay, phase: 0, heading: 0, speed: 0.85, leg: 'go', walked: 0 });
+    } else { o.handAt = o.tDone + o.collectDelay; o.walkM = 0; o.liftFloors = o.dropType === 'rooftop' ? (o.addr.point.floors ?? 0) : 0; }
+  }
+  function stepPicker(p, dt) {
+    if (p.wait > 0) { p.wait -= dt; return; }
+    if (!p.path) p.path = walkPath(p, p.goal);
+    const q = p.path[0];
+    if (!q) {
+      if (p.leg === 'go') { const o = p.order; o.handAt = S.t; o.collectDelay = S.t - o.tDone; o.walkM = Math.round(p.walked * SCALE_M); o.liftFloors = 0; p.leg = 'back'; p.goal = { x: o.addr.door.x, z: o.addr.door.z }; p.path = null; p.walked = 0; p.wait = 1.5; }
+      else p.gone = true;
+      return;
+    }
+    const dx = q.x - p.x, dz = q.z - p.z, L = Math.hypot(dx, dz), s = p.speed * dt;
+    if (L <= s) { p.x = q.x; p.z = q.z; p.path.shift(); p.walked += L; } else { p.x += dx / L * s; p.z += dz / L * s; p.walked += s; }
+    if (L > 1e-4) p.heading = Math.atan2(dx, dz); p.phase += dt * 6;
+  }
   function sense(d, dt) {
     const K = d.know; if (!K) return; const r = sensorRadius(d);
     for (let k = 0; k < GRID * GRID; k++) {
@@ -412,7 +445,7 @@ export function createWorld(input = {}, { obstacles = [], low = [], roads = null
 
   function stepDrone(d, dt) {
     if (d.phase === 'idle') {
-      if (S.t >= d.readyAt && S.t >= S.nextDeparture) { const o = nextOrder(); if (o) { assign(d, o); S.nextDeparture = S.t + DEPART_GAP; } }   // one drone leaves the hub at a time
+      if (S.t >= d.readyAt && S.t >= (S.nextDeparture[d.hub] ?? 0)) { const o = nextOrder(d); if (o) { assign(d, o); S.nextDeparture[d.hub] = S.t + DEPART_GAP; } }   // one drone leaves each hub at a time
       return;
     }
     const hovering = HOVER_PHASES.has(d.phase);
@@ -445,7 +478,7 @@ export function createWorld(input = {}, { obstacles = [], low = [], roads = null
       d.yieldFor = null; d.held = false; setLevel(d, 'L0', 'Resumed');
     }
     if (d.hold || d.held || (d.sepStop ?? 0) > S.t) return;
-    const o = d.order, T = d.target, ground = SLAB;
+    const o = d.order, T = d.target, ground = SLAB + (T?.y ?? 0);
     switch (d.phase) {
       case 'enter': {
         // pigeons: look 2 s ahead; slow within 20 m, hold within 8 m
@@ -468,9 +501,9 @@ export function createWorld(input = {}, { obstacles = [], low = [], roads = null
         }
         if (d.pickStep === 'wait') { d.timer += dt; if (d.timer >= o.prepS + 1) { d.carrying = true; d.pickStep = 'up'; log(d, 'PICKUP', `Order #${o.id} collected at ${T.name}.`); } return; }
         if (goTo(d, T, ground + CRUISE, dt)) {
-          d.leg = 'toCustomer'; d.hover = 0; d.pickStep = null; d.target = { x: o.addr.x, z: o.addr.z, name: o.addr.name, original: true };
+          d.leg = 'toCustomer'; d.hover = 0; d.pickStep = null; d.target = { x: o.addr.x, z: o.addr.z, y: o.addr.y, name: o.addr.name, original: true };
           d.know = { ox: o.addr.x - GRID / 2, oz: o.addr.z - GRID / 2, state: new Uint8Array(GRID * GRID), seen: new Float32Array(GRID * GRID).fill(-99) };
-          planLeg(d, { x: o.addr.x, y: CRUISE, z: o.addr.z }); d.phase = 'enter'; log(d, 'DELIVERING', `Flying to ${o.addr.name}.`);
+          planLeg(d, { x: o.addr.x, y: Math.max(CRUISE, o.addr.y + 2.5), z: o.addr.z }); d.phase = 'enter'; log(d, 'DELIVERING', `Flying to ${o.addr.name}.`);
         }
         return;
       }
@@ -492,8 +525,7 @@ export function createWorld(input = {}, { obstacles = [], low = [], roads = null
       }
       case 'descend': { if (columnBusy(d) && d.y - SLAB > HOVER + 1) { holdAt(d, T, dt); return; }   // another drone is working that pad: wait on the holding ring, not on top of it
         // only a yard right on the parade route (≤ 20 m) gets a burst of its own
-        if (!d.confettiDone && o.tries === 0 && paradeDistance(o.addr) < 4 && o.confettiRoll < 0.5) { d.confettiDone = true; const dur = Math.min(18, o.confettiDur); clouds.push({ id: `Cd${++dynClouds}`, t0: S.t, t1: S.t + dur, x: o.addr.x, z: o.addr.z, r: 3.5, top: 5, dynamic: true }); log(d, 'EVENT', 'Parade confetti drifts over the yard.'); }
-        const cl = cloudOver(d, d.y - SLAB); if (cl && d.y - SLAB < cl.top && hyp(d, cl) < cl.r - 0.5 && !d.event) { openEvent(d, 'occluded', { cloud: cl.id }); return; } if (backOver(d, T, dt) && goTo(d, T, ground + HOVER, dt)) { d.phase = 'scan'; d.timer = 0; } return; }
+        const cl = cloudOver(d, d.y - ground); if (cl && d.y - ground < cl.top && hyp(d, cl) < cl.r - 0.5 && !d.event) { openEvent(d, 'occluded', { cloud: cl.id }); return; } if (backOver(d, T, dt) && goTo(d, T, ground + HOVER, dt)) { d.phase = 'scan'; d.timer = 0; } return; }
       case 'shift': { if (goTo(d, T, ground + HOVER, dt, 1.2)) { d.phase = 'scan'; d.timer = 0; log(d, 'SCAN', 'Scanning the backup spot.'); } return; }
       case 'climb': { if (goTo(d, T, ground + 7.2, dt) && !inCloud(d) && d.event?.status !== 'open') { if (d.event?.type === 'occluded') closeEvent(d.event, 'self'); d.phase = 'descend'; log(d, 'RESCAN', 'Cloud gone: descending to rescan.'); } return; }
       case 'scan': {
@@ -513,7 +545,7 @@ export function createWorld(input = {}, { obstacles = [], low = [], roads = null
         const v = checks(d);
         if (v.ok) { setLevel(d, T.backup ? 'L3' : 'L0', 'Verified: lowering the parcel.'); log(d, 'VERIFY_OK', `All five checks pass at ${T.backup ? 'the backup spot' : o.addr.name}: lowering.`); d.phase = 'lower'; d.waitT = 0; return; }
         log(d, 'VERIFY_FAIL', `Verify failed: ${v.list.filter((c) => !c.ok).map((c) => c.label.toLowerCase()).join(', ')}.`);
-        if (v.blockers.carBlock) { if (o.backupOK) { switchBackup(d, 'Pad blocked by a car: moving to the pre-authorized backup spot.'); return; } d.phase = 'wait'; if (!d.event) openEvent(d, 'car'); return; }
+        if (v.blockers.carBlock) { d.phase = 'wait'; if (!d.event) openEvent(d, 'car'); else fallback(d, null, 'A car stands on the spot'); return; }
         d.phase = 'wait'; setLevel(d, 'L2', 'Waiting'); return;
       }
       case 'wait': {
@@ -522,12 +554,12 @@ export function createWorld(input = {}, { obstacles = [], low = [], roads = null
           d.timer = 0; const v = checks(d);
           if (v.ok && !d.event) { d.phase = 'lower'; setLevel(d, T.backup ? 'L3' : 'L0', 'Spot clear again: lowering.'); log(d, 'VERIFY_OK', 'Spot clear again: lowering.'); d.waitT = 0; }
           else if (!v.ok && v.blockers.dyn.length && !d.event) openEvent(d, v.blockers.dyn[0].kind === 'dog' ? 'dog' : 'ped');
-          else if (!v.ok && v.blockers.carBlock && !d.event) { if (o.backupOK) switchBackup(d, 'Pad blocked by a car: moving to the pre-authorized backup spot.'); else openEvent(d, 'car'); }
+          else if (!v.ok && v.blockers.carBlock && !d.event) openEvent(d, 'car');
         }
         return;
       }
       case 'lower': {
-        const near = [...peds, ...dogs].find((a) => hyp(a, T) <= (a.kind === 'dog' ? DOG_ZONE : PED_ZONE) && watchedBy(d, a));
+        const near = (T.y ?? 0) > 0.5 ? null : [...peds, ...dogs].find((a) => hyp(a, T) <= (a.kind === 'dog' ? DOG_ZONE : PED_ZONE) && watchedBy(d, a));
         if (near && !d.event) { openEvent(d, near.kind === 'dog' ? 'dog' : 'ped'); return; }
         if (near) { d.phase = 'reel'; return; }
         d.drop = Math.min(HOVER, d.drop + LOWER * dt);
@@ -537,25 +569,25 @@ export function createWorld(input = {}, { obstacles = [], low = [], roads = null
       case 'reel': { d.drop = Math.max(0, d.drop - REEL * dt); if (d.drop <= 1e-3) { d.phase = 'wait'; d.timer = 0; } return; }
       case 'release': {
         d.timer += dt;
-        if (d.timer > 1) { d.parcelAt = { x: T.x, z: T.z }; o.dropAt = d.parcelAt; finishOrder(d, T.backup ? 'delivered-alt' : 'delivered'); d.phase = 'reelup'; }
+        if (d.timer > 1) { d.parcelAt = { x: T.x, z: T.z, y: T.y ?? 0 }; o.dropAt = d.parcelAt; o.dropType = T.locker ? 'locker' : T.backup ? 'private' : o.addr.type; finishOrder(d, T.backup ? 'delivered-alt' : 'delivered'); d.phase = 'reelup'; afterDrop(o); }
         return;
       }
       case 'reelup': { d.drop = Math.max(0, d.drop - REEL * dt * 1.5); if (d.drop <= 0) d.phase = 'leave'; return; }
       case 'leave': {
         const close = nearestBird(d); if (close < 2.4) { d.speedK = 0; if (!d.event) openEvent(d, 'pigeon'); return; } d.speedK = close < 5 ? 0.35 : 1;
-        if (!d.path?.length && !d.goal?.hub) planLeg(d, { x: d.home.x, y: HOLD_Y, z: d.home.z, hub: true });
+        if (!d.path?.length && !d.goal?.hub) planLeg(d, { x: d.home.x, y: HOLD_Y + d.home.y, z: d.home.z, hub: true });
         if (followPath(d, dt)) { d.speedK = 1; d.phase = 'land'; d.goal = null; } return;
       }
       case 'return': {
         d.drop = Math.max(0, d.drop - REEL * dt * 1.5); if (d.drop > 0) return;
         const close = nearestBird(d); d.speedK = close < 2.4 ? 0 : close < 5 ? 0.35 : 1;
-        if (!d.goal?.hub) planLeg(d, { x: d.home.x, y: HOLD_Y, z: d.home.z, hub: true });
+        if (!d.goal?.hub) planLeg(d, { x: d.home.x, y: HOLD_Y + d.home.y, z: d.home.z, hub: true });
         if (followPath(d, dt)) { d.speedK = 1; d.phase = 'land'; d.goal = null; }
         return;
       }
       case 'land': {                                            // arrivals one at a time: hover above the own slot until the landing lock is free
-        if (!d.landing) { if (S.t < S.landLock) return; d.landing = true; S.landLock = S.t + LAND_GAP; }
-        if (goTo(d, d.home, ground, dt)) {
+        if (!d.landing) { if (S.t < (S.landLock[d.hub] ?? 0)) return; d.landing = true; S.landLock[d.hub] = S.t + LAND_GAP; }
+        if (goTo(d, d.home, SLAB + d.home.y, dt)) {
           d.landing = false;
           d.phase = 'idle'; d.readyAt = S.t + 2; d.battery = 100; d.route = []; d.parcelAt = null; d.delivered = false;
           const o2 = d.order;
@@ -571,9 +603,12 @@ export function createWorld(input = {}, { obstacles = [], low = [], roads = null
 
   // ---------------------------------------------------------------- environment, agents, detectors
   function updateAgents(dt) {
+    for (const p of peds) if (p.picker) stepPicker(p, dt);
+    for (let k = peds.length - 1; k >= 0; k--) if (peds[k].gone) peds.splice(k, 1);
     for (const p of peds) {
+      if (p.picker) continue;
       const wants = () => S.drones.filter((d) => d.order && ['enter', 'locate', 'confirm', 'descend', 'scan', 'verify', 'wait'].includes(d.phase) && hyp(d, p) < 40);
-      const retarget = () => { const w = wants(); p.goal = w.length && Rped() < 0.7 ? w[Math.floor(Rped() * w.length)].order.addr : pickAddr(Rped, (x) => 0.4 + x.ctx.paradeNear + 0.6 * x.ctx.tallShare); p.look = 8 + Rped() * 8; p.path = null; };
+      const retarget = () => { const w = wants(); p.goal = w.length && Rped() < 0.4 ? w[Math.floor(Rped() * w.length)].order.addr : pickAddr(Rped, (x) => 0.4 + x.ctx.paradeNear + 0.6 * x.ctx.tallShare); p.look = 8 + Rped() * 8; p.path = null; };
       if (p.wait > 0) { p.wait -= dt; p.phase += dt * 0.5; continue; }
       p.look = (p.look ?? 10) - dt; if (p.look <= 0 && !p.inLot) retarget();      // changes of mind happen on the street, not inside a yard
       if (!p.path) p.path = walkPath(p, p.goal);
@@ -647,8 +682,13 @@ export function createWorld(input = {}, { obstacles = [], low = [], roads = null
     function sidestep(y, g, dt) {                          // the lower priority one moves out of the way (sideways, or up if there is no room)
       const L = hyp(y, g), ux = L > 1e-3 ? (y.x - g.x) / L : Math.cos(y.idx), uz = L > 1e-3 ? (y.z - g.z) / L : Math.sin(y.idx);
       const nx = y.x + ux * 1.2 * dt, nz = y.z + uz * 1.2 * dt;
-      if (!obstacles.some((o) => nx > o.x0 - 0.5 && nx < o.x1 + 0.5 && nz > o.z0 - 0.5 && nz < o.z1 + 0.5 && y.y - SLAB < o.h + 0.5) && y.y - SLAB >= lowNeed(y.x, y.z, nx, nz)) { y.x = nx; y.z = nz; }
-      else y.y += VZ * dt;
+      const to = { x: nx, y: y.y, z: nz }, crowds = S.drones.some((e) => e !== y && airborne(e) && sepQ(to, e) < HARD_Q && sepQ(to, e) < sepQ(y, e));   // stepping away from one drone must not step into another
+      if (!crowds && !obstacles.some((o) => nx > o.x0 - 0.5 && nx < o.x1 + 0.5 && nz > o.z0 - 0.5 && nz < o.z1 + 0.5 && y.y - SLAB < o.h + 0.5) && y.y - SLAB >= lowNeed(y.x, y.z, nx, nz)) { y.x = nx; y.z = nz; }
+      else {   // no room sideways: climb, or sink, whichever does not bring it closer to any drone; else stay put
+        const okY = (ny) => !S.drones.some((e) => e !== y && airborne(e) && sepQ({ x: y.x, y: ny, z: y.z }, e) < HARD_Q && sepQ({ x: y.x, y: ny, z: y.z }, e) < sepQ(y, e));
+        const up = y.y + VZ * dt, down = y.y - VZ * dt;
+        if (okY(up)) y.y = up; else if (down - SLAB > lowNeed(y.x, y.z, y.x, y.z) + 0.6 && !obstacles.some((o) => y.x > o.x0 - 0.5 && y.x < o.x1 + 0.5 && y.z > o.z0 - 0.5 && y.z < o.z1 + 0.5 && down - SLAB < o.h + 0.5) && okY(down)) y.y = down;
+      }
       if (y.goal && FLIGHT.has(y.phase)) y.needPlan = true;
     }
     for (let i = 0; i < live.length; i++) for (let j = i + 1; j < live.length; j++) {
@@ -713,7 +753,11 @@ export function createWorld(input = {}, { obstacles = [], low = [], roads = null
         case 'conflict': { const o = droneOf(ev.with); clear = d.yieldFor !== o.id && o.yieldFor !== d.id && S.t - ev.opened > 2; break; }   // only this pair's yield matters, not another one further down the line
       }
       ev.clearNow = clear;
-      if (ev.status === 'open') continue;                                   // ② / ③: stays on hold until the operator decides
+      if (ev.status === 'open') continue;
+      const age = S.t - ev.opened;
+      if (!clear && (ev.type === 'ped' || ev.type === 'dog') && age > 30) { fallback(d, ev, ev.type === 'dog' ? 'The dog will not leave' : 'People stay on the spot'); continue; }   // rule: wait 30 s, then another spot
+      if (!clear && ev.type === 'pigeon' && age > 10) { ev.status = 'resolved'; ev.resolvedBy = 'rule'; ev.option = 'climb'; ev.closedAt = S.t; d.event = null; applyOption(d, ev, 'climb'); log(d, 'RULE', 'The flock stays: climbing over it.'); continue; }   // rule: hold 10 s, then climb over
+      if (!clear && ev.type === 'occluded' && age > 45) { closeEvent(ev, 'rule', 'closed'); abort(d, 'The confetti does not settle'); continue; }
       if (clear) {
         closeEvent(ev, 'self');
         if (ev.type === 'occluded' && d.phase === 'climb') { d.phase = 'descend'; }
@@ -749,14 +793,14 @@ export function createWorld(input = {}, { obstacles = [], low = [], roads = null
 
   // ---------------------------------------------------------------- tick
   function parcelPos(d) {
-    if (d.parcelAt && d.delivered && d.phase !== 'enter') return { x: d.parcelAt.x, y: SLAB, z: d.parcelAt.z };
+    if (d.parcelAt && d.delivered && d.phase !== 'enter') return { x: d.parcelAt.x, y: SLAB + (d.parcelAt.y ?? 0), z: d.parcelAt.z };
     const swing = Math.hypot(d.px, d.pz) * 0.5 * (d.drop / HOVER);
     return { x: d.x + d.px * (d.drop / HOVER) + swing * 0.2, y: d.y - 0.25 - d.drop, z: d.z + d.pz * (d.drop / HOVER) };
   }
   const shiftS = (P.shiftMin ?? SHIFT_DEFAULT) * 60;      // 0 = no shift end (the world runs for ever)
   // what each drone is doing, one letter per second, for the shift report:
-  // i idle · f flying · p at the shop · w working at the drop spot · h on hold for the operator · a handling a critical event · r going home
-  const stateLetter = (d) => d.phase === 'idle' ? 'i' : d.event?.status === 'open' ? 'h' : d.event?.status === 'auto' ? 'a' : ['return', 'leave', 'land'].includes(d.phase) ? 'r' : d.phase === 'pickup' ? 'p' : FLIGHT.has(d.phase) ? 'f' : 'w';
+  // i idle at the hub · f flying · p at the shop · w working at the drop spot · h holding (queue, yield, separation) · a handling an event · r going home
+  const stateLetter = (d) => d.phase === 'idle' ? 'i' : d.event ? 'a' : (d.yieldFor || (d.sepStop ?? 0) > S.t || ['locate', 'descend'].includes(d.phase) && columnBusy(d)) ? 'h' : ['return', 'leave', 'land'].includes(d.phase) ? 'r' : d.phase === 'pickup' ? 'p' : FLIGHT.has(d.phase) ? 'f' : 'w';
   function step(dt) {
     if (S.done) return;
     if (shiftS > 0 && S.t >= shiftS - 1e-9) { S.done = true; S.endedBy = 'shift'; return; }
@@ -779,7 +823,7 @@ export function createWorld(input = {}, { obstacles = [], low = [], roads = null
       if (Math.abs(d.y - py) > 1e-4) { d.vy = (d.y - py) / dt; d.vyT = S.t; } else if (S.t - (d.vyT ?? -9) > 1.5 || !d.order) d.vy = 0;
       if (d.order && d.phase !== 'idle') sense(d, dt);
       if (d.order && S.t - (d.lastSeries ?? -9) >= 0.5) {
-        d.lastSeries = S.t; const p = parcelPos(d), dm = Math.hypot(p.x - d.order.addr.x, p.y - SLAB, p.z - d.order.addr.z) * SCALE_M; d.distanceM = dm;
+        d.lastSeries = S.t; const p = parcelPos(d), dm = Math.hypot(p.x - d.order.addr.x, p.y - SLAB - d.order.addr.y, p.z - d.order.addr.z) * SCALE_M; d.distanceM = dm;
         d.series.push([+(S.t - d.order.tAssigned).toFixed(1), +dm.toFixed(1)]); if (d.series.length > 400) d.series.shift();
       }
     }
@@ -791,24 +835,27 @@ export function createWorld(input = {}, { obstacles = [], low = [], roads = null
   // ---------------------------------------------------------------- scorecard
   function scorecard() {
     const ev = S.events, mean = (a) => (a.length ? +(a.reduce((x, y) => x + y, 0) / a.length).toFixed(1) : null);
-    const fin = orders.filter((x) => x.outcome), n = Math.max(1, fin.length), by = (o) => fin.filter((x) => x.outcome === o).length;
-    const aborted = by('aborted'), minutes = Math.max(1 / 6, S.t / 60);
-    const t1 = ev.filter((e) => e.tier === 1), closest = t1.map((e) => e.closestM).filter((x) => x != null);
-    // ② / ③ events: how long the drone stood on hold before the operator answered (still open = counted up to now)
-    const held = ev.filter((e) => e.tier > 1), waitOf = (e) => (e.resolvedAt ?? (e.status === 'open' ? S.t : e.closedAt ?? S.t)) - e.opened;
-    const wait = (t) => mean(held.filter((e) => e.tier === t).map(waitOf));
-    const weighted = held.reduce((x, e) => x + waitOf(e) * (e.tier === 2 ? 2 : 1), 0);
-    const dels = orders.filter((o) => o.outcome && o.outcome !== 'aborted' && o.tDone != null && o.tAssigned != null).map((o) => o.tDone - o.tAssigned);
+    const fin = orders.filter((x) => x.outcome), n = Math.max(1, orders.length), by = (o) => fin.filter((x) => x.outcome === o).length;
+    const handed = orders.filter((o) => o.handAt != null && o.handAt <= S.t);
+    const walks = handed.filter((o) => o.dropType === 'locker').map((o) => o.walkM ?? 0);
+    // fairness: how each kind of lot is served (share of its orders in residents' hands, and the time it took)
+    const fair = Object.fromEntries(['house', 'mid', 'tower'].map((k) => { const os = orders.filter((o) => o.addr.lot?.kind === k); const h = os.filter((o) => o.handAt != null && o.handAt <= S.t);
+      return [k, { orders: os.length, handedPct: os.length ? Math.round(h.length / os.length * 100) : null, toHandMin: mean(h.map((o) => (o.handAt - o.tCreated) / 60)), walkM: mean(h.filter((o) => o.dropType === 'locker').map((o) => o.walkM ?? 0)) }]; }));
+    const pts = city.points, st = city.stats ?? {};
     return {
-      time: +S.t.toFixed(0), orders: fin.length, received: orders.length, unfinished: orders.length - fin.length, unreachable: fin.filter((x) => x.reason === 'customer unreachable').length,
-      deliveredN: by('delivered'), deliveredAltN: by('delivered-alt'), abortedN: aborted, conflicts: ev.filter((e) => e.type === 'conflict').length, endedBy: S.endedBy, shiftS,
-      wait: { 2: wait(2), 3: wait(3) }, longestWaitS: held.length ? +Math.max(...held.map(waitOf)).toFixed(0) : null, onHoldNow: onHold().length, unanswered: held.filter((e) => e.status === 'open').length,
-      holdSharePct: +((S.holdS ?? 0) / (N_DRONES * Math.max(1, S.t)) * 100).toFixed(1),
-      autoHandled: t1.length, overrides: t1.filter((e) => e.resolvedBy === 'operator' && !['wait', 'rule'].includes(e.option)).length,
-      delivered: +(by('delivered') / n * 100).toFixed(0), deliveredAlt: +(by('delivered-alt') / n * 100).toFixed(0), aborted: +(aborted / n * 100).toFixed(0), redelivered: orders.filter((o) => o.redelivered).length,
-      closestTier1M: closest.length ? Math.min(...closest) : null, eventsTotal: ev.length, tier1: t1.length, eventsPerMin: +(ev.length / minutes).toFixed(1), peakQueue: S.queuePeak, avgDeliveryS: mean(dels),
-      avgLocateS: mean(fin.filter((x) => x.locateS != null).map((x) => x.locateS)), byType: Object.fromEntries(EVENT_TYPES.map((t) => [t, ev.filter((e) => e.type === t).length])),
-      score: Math.max(0, Math.round(100 - Math.min(60, weighted / minutes * 0.12) - 0.5 * aborted / n * 100)),
+      time: +S.t.toFixed(0), endedBy: S.endedBy, shiftS, stage: P.stage, drones: N, hubs: city.hubs.length,
+      households: totalHH, received: orders.length, ordersPer10: P.orders,
+      deliveredN: by('delivered'), deliveredAltN: by('delivered-alt'), abortedN: by('aborted'), unfinished: orders.length - fin.length,
+      handedN: handed.length, handedPct: Math.round(handed.length / n * 100), deliveredPct: Math.round((by('delivered') + by('delivered-alt')) / n * 100),
+      toHandMin: mean(handed.map((o) => (o.handAt - o.tCreated) / 60)), flightMin: mean(fin.filter((o) => o.tDone != null && o.tAssigned != null && o.outcome !== 'aborted').map((o) => (o.tDone - o.tAssigned) / 60)),
+      walkAvgM: mean(walks), walkMaxM: walks.length ? Math.max(...walks) : null, liftFloors: mean(handed.filter((o) => o.dropType === 'rooftop').map((o) => o.liftFloors ?? 0)),
+      coveragePct: st.coveragePct ?? null, plannedWalkM: st.avgWalkM ?? null,
+      points: { private: pts.filter((q) => q.type === 'private').length, rooftop: pts.filter((q) => q.type === 'rooftop').length, locker: pts.filter((q) => q.type === 'locker').length },
+      byDrop: { private: handed.filter((o) => o.dropType === 'private').length, rooftop: handed.filter((o) => o.dropType === 'rooftop').length, locker: handed.filter((o) => o.dropType === 'locker').length },
+      fair, conflicts: ev.filter((e) => e.type === 'conflict').length, eventsTotal: ev.length, byType: Object.fromEntries(EVENT_TYPES.map((t) => [t, ev.filter((e) => e.type === t).length])),
+      fallbacks: ev.filter((e) => e.resolvedBy === 'rule' && e.option === 'backup').length, returned: ev.filter((e) => e.option === 'return').length,
+      busyPct: Math.round((S.gantt ?? []).reduce((s, r) => s + [...r].filter((c) => c !== 'i').length, 0) / Math.max(1, (S.gantt ?? []).reduce((s, r) => s + r.length, 0)) * 100),
+      backlog: orders.filter((o) => o.status === 'queued').length,
     };
   }
 

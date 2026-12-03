@@ -16,6 +16,7 @@ import { createInkPass } from './ink.js?v=17';
 import { installParade } from './parade-integration.js?v=18';
 import { buildStreetscape } from './streetscape.js?v=36';
 import { installTutorial } from './tutorial.js?v=3';
+import { buildLots as planLots, DEFAULT_PLAN as PLAN_DEFAULT } from './last10m/plan.js?v=36';
 
 /* ====================================================================
    AIRSPACE — a location-aware drone delivery sandbox (synthetic, classroom only)
@@ -425,12 +426,49 @@ const PARKS = ['Linden Park', 'Maple Green', 'Cedar Court', 'Birch Green', 'Aspe
 const FIXED = { '0,-16': 'tb1', '16,0': 'civic', '-16,0': 'care' }; // deterministic lots: the 95 m tower and the two Sensitive Facilities
 let parkN = 0, pondN = 0;
 const greenAt = new Set();
-function buildFiller(x, z, preset = null) {
+/** Last 10m v3: a lot built from the density plan (house · 3–6 floor mid-rise · tower), sized by its FAR */
+function buildPlanLot(g, x, z, L) {
+  const id = BLOCK_ID(x / 16, z / 16);
+  if (L.kind === 'house') {
+    for (const [hx, hz] of L.two ? [[-3.1, 0], [3.1, 0]] : [[0, 0]]) {
+      const h = new THREE.Group(); h.position.set(hx, 0, hz); h.scale.setScalar(L.two ? 0.62 : 1); g.add(h);
+      box(h, 4.8, 2.8, 4.2, TYPO.house.body, 0, 0, -0.4, 0.2);
+      prism(h, 5.8, 2.6, 5.2, TYPO.house.roof, 0, 2.8, -0.4, Math.PI / 2);
+      box(h, 1.0, 1.7, 0.12, TYPO.house.roof, 0.9, 0, 1.72, 0.05);
+      registerBuilding(h, 'House', 'house');
+    }
+    tree(g, L.two ? 0 : -4.2, -4.4, 0, 0.8); if (!L.two) tree(g, 4.4, -3.6, 0, 0.8);
+    setLU(x, z, 'housing', `Residential block ${id}`);
+  } else if (L.kind === 'mid') {
+    if (L.style === 'block') { ledged(g, 8.6, L.h, 5.4, 0, -0.4, TYPO.block, L.h / Math.max(1, L.floors)); tree(g, 4.4, -4.6, 0, 0.8); }
+    else {
+      const [c0, c1, c2] = TYPO.stack.body, a = L.h * 0.42, b = L.h * 0.34, c = L.h - a - b;
+      box(g, 6.4, a, 4.6, c0, 0, 0, 0.3, 0.32); box(g, 4.6, b, 3.8, c1, -0.7, a, -0.2, 0.32); box(g, 3, c, 2.8, c2, 1.1, a + b, -0.1, 0.32);
+      tree(g, -4.4, -4.4); tree(g, 4.6, -4.6, 0, 0.8);
+    }
+    registerBuilding(g, L.style === 'block' ? 'Mid-rise block' : 'Stepped mid-rise', L.style === 'block' ? 'block' : 'stack');
+    setLU(x, z, 'housing', `Mid-rise block ${id}`);
+  } else {
+    ledged(g, L.w, L.h, L.w, 0, 0, TYPO.tower, FLOOR_STEP * 2);
+    tree(g, -4.6, -4.6, 0, 0.8);
+    registerBuilding(g, 'Tower', 'tower');
+    setLU(x, z, 'cbd', `Tower block ${id}`);
+  }
+  if (L.shop) {                                          // a ground-floor shop: an awning over the pickup pad
+    const fz = L.kind === 'tower' ? L.w / 2 : L.kind === 'mid' ? (L.style === 'block' ? 1.7 : 2.6) : 1.7;
+    box(g, 4.2, 0.22, 1.1, TYPO.house.roof, 0, 1.7, fz + 0.55, 0.08).userData.solid = false;
+    const t = tileOf(x, z); t.name = `Shop ${id} (commercial block)`;
+  }
+  world.landmarks.push({ name: L.name ?? id, x, z, filler: true });
+}
+const FLOOR_STEP = 0.75;
+function buildFiller(x, z, preset = null, spec = null) {
   const g = new THREE.Group(); g.position.set(x, SLAB, z); g.userData.fillerParcel = key(x,z); scene.add(g);
+  if (spec && ['house', 'mid', 'tower'].includes(spec.kind)) { buildPlanLot(g, x, z, spec); return; }
   // dense (taller) lots are scattered through the whole city by a fixed pattern, not clustered in one district
   let mid = ((Math.round(x / 16) + 3) * 5 + (Math.round(z / 16) + 3) * 3) % 7 < 3;
   if (preset === 'high') mid = true; else if (preset === 'low') mid = false; else if (preset === 'mixed') mid = (Math.round(x / 16) + Math.round(z / 16)) % 2 === 0;   // mixed: tall and low lots interleave like a chessboard
-  let kind = FIXED[key(x, z)];
+  let kind = spec?.kind ?? FIXED[key(x, z)];
   if (kind === 'tb1' && preset === 'low') kind = 'house';
   if (!kind) {
     const t = srand();
@@ -541,6 +579,7 @@ for (const [x, z] of parcels) {
   slab.userData.tile = tileOf(x, z); slabs.push(slab);
 }
 buildPlatform();
+if (!L10) {
 addRestaurant('R1 Burger', -16, -16, 6, 2, CLR.coral, CLR.salmon);
 addRestaurant('R2 Ramen', 16, -16, 10, 2, CLR.orange, CLR.cream);
 addRestaurant('R3 Slow-Roast', 0, 16, 14, 1, CLR.salmon, CLR.coral);
@@ -557,6 +596,7 @@ addCustomer('C9', 48, -32, CLR.white, CLR.denim);
 addCustomer('C10', -16, -48, CLR.wood, CLR.sage);
 for (const [x, z] of parcels) if (!takenAt.has(key(x, z))) { buildingFiller = true; buildFiller(x, z); buildingFiller = false; }
 buildPlacementArchitecture({scene, world, setLU, slab: SLAB});
+}   // Last 10m v3: the stations, the fixed filler lots and the skybridge are not built; the density plan builds the city (buildPlanCity)
 let street = { update() {} };
 try { street = buildStreetscape({ scene, camera, world, buildingGroups, ROADS, parcels, takenAt, slab: SLAB }); } catch (e) { console.error('Streetscape unavailable', e); }
 
@@ -2312,8 +2352,8 @@ for (const k of Object.keys(S.layers)) $('lay-' + k).addEventListener('change', 
       m.addEventListener('input', () => { l.minAltM = +m.value; $(`lu-min-${k}-v`).textContent = l.minAltM + ' m'; apply(); });
     }
   }
-  const top = $('lu-top'); top.value = careTile.restrictedTopM; $('lu-top-v').textContent = careTile.restrictedTopM + ' m';
-  top.addEventListener('input', () => { careTile.restrictedTopM = +top.value; $('lu-top-v').textContent = top.value + ' m'; apply(); });
+  const top = $('lu-top'); if (top && careTile) { top.value = careTile.restrictedTopM; $('lu-top-v').textContent = careTile.restrictedTopM + ' m'; }
+  top?.addEventListener('input', () => { const ct = world.tiles.find((t) => t.name === 'Care Centre'); if (!ct) return; ct.restrictedTopM = +top.value; $('lu-top-v').textContent = top.value + ' m'; apply(); });
 }
 
 // scripted test situations (they create a normal order and let the simulation fly it)
@@ -2376,12 +2416,12 @@ function resetWorld(silent = false) {
   S.ruleHits.fill(0); S.timers = { spawn: 40, evaluate: 0, sense: 0 };
   S.customers.forEach((c) => { c.orderTime = null; c.selectedRestaurant = null; });
   const rz = world.restricted.find((r) => r.id === 'HZ-1');
-  if (rz.active) { rz.active = false; bump(); legCache.clear(); refreshAirspace(); $('sc-closed').textContent = 'Raise hazard HZ-1 over DS-3'; }
+  if (rz?.active) { rz.active = false; bump(); legCache.clear(); refreshAirspace(); $('sc-closed').textContent = 'Raise hazard HZ-1 over DS-3'; }
   for (let i = 0; i < MAX_COURIERS; i++) addCourier();
   // the four scripted first deliveries: each drone's first order is pinned to it, so the previewed routes are the flown routes
   // one short, one medium and two long trips (hub → pickup → delivery) reaching different edges of the city
   const plan = [['D-01', 'PS-1', 'DS-5'], ['D-02', 'PS-2', 'DS-9'], ['D-03', 'PS-3', 'DS-8'], ['D-04', 'PS-1', 'DS-7']];
-  for (const [d, r, c] of plan) {
+  for (const [d, r, c] of (L10 ? [] : plan)) {
     const R = S.restaurants.find((x) => x.stationId === r), C = S.customers.find((x) => x.stationId === c);
     const o = createOrder(C, R); o.pin = d;
     S.missions.push({ drone: d, restaurant: R, customer: C, order: o });
@@ -2446,10 +2486,7 @@ function resizeMap() { // the canvas fills the page; size comes from the map con
   const a = w / h;
   Object.assign(camera, { left: -VIEW * a, right: VIEW * a, top: VIEW, bottom: -VIEW });
   // centre the city in the area the floating panels leave free (a fixed offset: selection never moves it)
-  if (L10) {   // keep the city centred in the area left of the right-hand column (408 px)
-    const side = w > 900 ? 408 : 0;
-    camera.setViewOffset(w, h, side / 2, 0, w, h); camera.updateProjectionMatrix(); return;
-  }
+  if (L10) { camera.clearViewOffset(); camera.updateProjectionMatrix(); return; }   // Last 10m frames the city itself (app.js fitCity), between its side cards
   const rc = (id) => document.querySelector(id)?.getBoundingClientRect();
   const l = rc('.left'), f = rc('.fleet'), t = rc('.statusbar');
   const freeL = l ? l.right + 16 : 0, freeT = t ? t.bottom + 8 : 0, freeB = f ? f.top - 8 : h;
@@ -2485,6 +2522,26 @@ function rebuildCity({ preset = 'mixed', seed: sd = 11 } = {}) {
   }
   world.obstacles.forEach((o, i) => { o.id = 'B-' + String(i + 1).padStart(3, '0'); });
   EXTRA_PADS.length = 0; EXTRA_PADS.push({ extra: true, hubRing: true, stationId: 'X-HUBRING', acc: { x: 0, z: 0 } });   // the plaza around the Dispatch Tower: the drones' home
+  for (const t of world.tiles) if (!(t.cx === 0 && t.cz === 0)) EXTRA_PADS.push({ extra: true, stationId: 'X-' + t.id, acc: { x: t.cx, z: t.cz + PAD_DZ } });
+  finishBlocks(); regenAirspace();
+  if (street.root) scene.remove(street.root);
+  try { street = buildStreetscape({ scene, camera, world, buildingGroups, ROADS, parcels, takenAt, slab: SLAB }); } catch (e) { console.error('Streetscape unavailable', e); }
+  return world.obstacles.length;
+}
+/** Last 10m v3: rebuild every lot except the dispatch plaza from a density-plan lot list (plan.js buildLots) */
+function buildPlanCity(lots) {
+  for (const c of [...scene.children]) if (c.userData.fillerParcel !== undefined) scene.remove(c);
+  world.obstacles = world.obstacles.filter((o) => !o.filler);
+  world.landmarks = world.landmarks.filter((l) => !l.filler);
+  buildingGroups.splice(0, buildingGroups.length, ...buildingGroups.filter((b) => !b.filler));
+  greenAt.clear(); parkN = 0; pondN = 0; seed = 1234567;
+  for (const L of lots) {
+    if (L.kind === 'hub') continue;
+    const t = tileOf(L.cx, L.cz); Object.assign(t, { landUse: 'cbd', name: '', risk: LAND.cbd.risk, restrictedTopM: null, buildingM: 0 });
+    buildingFiller = true; buildFiller(L.cx, L.cz, null, L); buildingFiller = false;
+  }
+  world.obstacles.forEach((o, i) => { o.id = 'B-' + String(i + 1).padStart(3, '0'); });
+  EXTRA_PADS.length = 0; EXTRA_PADS.push({ extra: true, hubRing: true, stationId: 'X-HUBRING', acc: { x: 0, z: 0 } });
   for (const t of world.tiles) if (!(t.cx === 0 && t.cz === 0)) EXTRA_PADS.push({ extra: true, stationId: 'X-' + t.id, acc: { x: t.cx, z: t.cz + PAD_DZ } });
   finishBlocks(); regenAirspace();
   if (street.root) scene.remove(street.root);
@@ -2529,6 +2586,7 @@ function frame() {
 }
 let droneView = { render() {} };
 try { droneView = installDroneView({ scene, canvas: $('drone-live'), getDrone: () => selectedDrone(), hiddenWhileRendering: [selRing] }); } catch (e) { console.error('Live drone view unavailable', e); }
+if (L10) try { buildPlanCity(planLots(PLAN_DEFAULT, 3)); } catch (e) { console.error(e); }   // a city with rooftops, so the parade engine finds its pads; app.js rebuilds it from the user's plan
 if (PARADE_MODE) parade = installParade({ S, scene, world, planRoute, segCheck, camera, controls, removeOrder, routeLayer, selRing, setAdvanced, toast, SLAB, streetLabels, ink });
 const tutorial = parade || L10 ? null : installTutorial({ selectDrone, clearDroneSelection, S });
 if (tutorial) $('btn-tour').addEventListener('click', () => tutorial.start(true));
@@ -2536,4 +2594,4 @@ if (!parade) updatePanels(true);
 frame();
 if (tutorial) tutorial.maybeAutoStart();
 // exposed for debugging / automated checks
-window.__sim = { get parade() { return parade; }, rebuildCity, regenAirspace, exportCity, ink, SLAB, street, BG, inspection, placement, proximity, sepEvade, sepPlan, posAfter, prioCmp, scene, LAND, regenAirspace, segCheck, inPermitted, volumesAt, S, act, step, world, cfg, planRoute, planMission, getLocation, getAgentsAt, getAgentsInBox, setStage, previews, selectVolume, resetWorld, ui, ops, selectDrone, clearDroneSelection, renderEvents, camera, renderer, controls };
+window.__sim = { get parade() { return parade; }, rebuildCity, buildPlanCity, regenAirspace, exportCity, ink, SLAB, street, BG, inspection, placement, proximity, sepEvade, sepPlan, posAfter, prioCmp, scene, LAND, regenAirspace, segCheck, inPermitted, volumesAt, S, act, step, world, cfg, planRoute, planMission, getLocation, getAgentsAt, getAgentsInBox, setStage, previews, selectVolume, resetWorld, ui, ops, selectDrone, clearDroneSelection, renderEvents, camera, renderer, controls };

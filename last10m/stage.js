@@ -66,12 +66,12 @@ export function createStage({ scene, couriers, obstacles = () => [] }) {
     for (const o of S.orders) if (o.outcome === 'delivered' || o.outcome === 'delivered-alt') {
       const there = S.t < o.tDone + (o.collectDelay ?? 60); const m0 = parcels.get(o.id);
       if (!there) { if (m0 && m0.visible) m0.visible = false; continue; }
-      if (!parcels.has(o.id)) { const m = new THREE.Mesh(new THREE.BoxGeometry(0.34, 0.26, 0.34), M.parcel); const at = o.dropAt ?? o.addr; m.position.set(at.x, SLAB + 0.13, at.z); m.castShadow = true; root.add(m); parcels.set(o.id, m); }
+      if (!parcels.has(o.id)) { const m = new THREE.Mesh(new THREE.BoxGeometry(0.34, 0.26, 0.34), M.parcel); const at = o.dropAt ?? o.addr; m.position.set(at.x, SLAB + (at.y ?? 0) + 0.13, at.z); m.castShadow = true; root.add(m); parcels.set(o.id, m); }
     }
     // parked cars (only where a car is actually blocking a pad a drone is serving)
-    for (const o of S.orders) { const on = o.car && S.t < o.carUntil && o.status === 'active'; let c = cars.get(o.id); if (on && !c) { c = carMesh(); c.position.set(o.addr.x + 0.2, SLAB, o.addr.z); cars.set(o.id, c); } if (c) c.visible = !!on; }
+    for (const o of S.orders) { const on = o.car && S.t < o.carUntil && o.carUntil !== Infinity && o.status === 'active'; let c = cars.get(o.id); if (on && !c) { c = carMesh(); c.position.set(o.addr.x + 0.2, SLAB, o.addr.z); cars.set(o.id, c); } if (c) c.visible = !!on; }
     // people and dogs
-    const seen = new Set();
+    const seen = new Set(); for (const m of agentMeshes.values()) m.visible = false;
     for (const a of [...S.agents.peds, ...S.agents.dogs]) {
       seen.add(a.id); let m = agentMeshes.get(a.id);
       if (!m) { m = a.kind === 'dog' ? kit.figure(kit.dog, 0.55) : kit.figure(kit.walkers[(a.id.charCodeAt(a.id.length - 1) + 3) % kit.walkers.length], 0.9); agentMeshes.set(a.id, m); root.add(m); }
@@ -104,7 +104,7 @@ export function createStage({ scene, couriers, obstacles = () => [] }) {
     const d = selId ? world.droneOf(selId) : null;
     target.visible = !!(d?.order && d.target); backup.visible = !!(d?.order?.addr.backup); sensorRing.visible = !!(d?.order && d.phase !== 'idle');
     if (d?.order) {
-      target.position.set(d.order.addr.x, SLAB + 0.03, d.order.addr.z); target.material = d.target?.backup ? ringM.backup : ringM.target;
+      target.position.set((d.target ?? d.order.addr).x, SLAB + ((d.target ?? d.order.addr).y ?? 0) + 0.03, (d.target ?? d.order.addr).z); target.material = d.target?.backup ? ringM.backup : ringM.target;
       if (d.order.addr.backup) backup.position.set(d.order.addr.backup.x, SLAB + 0.03, d.order.addr.backup.z); backup.material = d.target?.backup ? ringM.target : ringM.backup;
       const r = Math.max(0.5, Math.min(6, Math.max(3, 2.6 + (d.y - SLAB) * 0.3))); sensorRing.scale.setScalar(r); sensorRing.position.set(d.x, SLAB + 0.04, d.z);
     }
@@ -167,10 +167,11 @@ export function createStage({ scene, couriers, obstacles = () => [] }) {
   function faceFigures(dir) { const facing = Math.atan2(dir.x, dir.z), rx = Math.cos(facing), rz = -Math.sin(facing); for (const m of agentMeshes.values()) if (m.userData?.set) kit.orient(m, 1, 0, facing, rx, rz, false); }
   /** what a drone's camera is looking at: the drone itself and the ground (or the pad) below it */
   function focusOf(world, d) {
-    if (!d.order || d.phase === 'idle') return { x: d.x, y: SLAB + 1.2, z: d.z };
+    if (!d.order || d.phase === 'idle') return { x: d.x, y: Math.max(d.y, SLAB + 1.2), z: d.z };
     const near = ['locate', 'confirm', 'descend', 'scan', 'verify', 'wait', 'lower', 'reel', 'release', 'reelup', 'shift', 'climb'].includes(d.phase);
-    const tg = d.target ?? d.order.addr, w = near ? 0.65 : 0;
-    return { x: tg.x * w + d.x * (1 - w), y: SLAB + clampN((d.y - SLAB) * 0.45, 1.2, 6), z: tg.z * w + d.z * (1 - w) };
+    if (!near) return { x: d.x, y: d.y, z: d.z };                       // in flight: the drone is the centre of the picture
+    const tg = d.target ?? d.order.addr, ty = SLAB + (tg.y ?? 0);        // at the spot: halfway between the drone and the pad, so both stay in view
+    return { x: (tg.x + d.x) / 2, y: (d.y + ty) / 2, z: (tg.z + d.z) / 2 };
   }
   const clampN = (v, a, b) => Math.max(a, Math.min(b, v));
   let mainOnly = [];
@@ -190,5 +191,75 @@ export function createStage({ scene, couriers, obstacles = () => [] }) {
   const setMainOnly = (list) => { mainOnly = list.filter(Boolean); };
   const projectWith = (cam, p, w, h) => { const v = new THREE.Vector3(p.x, p.y ?? SLAB, p.z).project(cam); return { x: (v.x + 1) / 2 * w, y: (1 - v.y) / 2 * h, front: v.z < 1 }; };
   const resetCache = () => dirCache.clear();
-  return { sync, syncTrails, trails, renderCell, renderBig, projectWith, setMainOnly, resetCache, root, ISO };
+  // ---------- v3: the generated infrastructure in 3D (lockers, rooftop pads, yard spots, rooftop hubs) ----------
+  const infra = new THREE.Group(); infra.name = 'drop points'; root.add(infra);
+  const padM = new THREE.MeshBasicMaterial({ color: 0x141414, side: THREE.DoubleSide }), padLight = new THREE.MeshBasicMaterial({ color: 0x8d8d8d, side: THREE.DoubleSide });
+  // drop points: a hand-inked × "sticker" (1930s cartoon style) over each spot, always facing the camera: black brush strokes in a
+  // white rim with a black outline (white alone would vanish on the white ground), an ink blot on the ground, a pop-in and a slow breath
+  function inkTexture(seed) {
+    const S = 256, c = document.createElement('canvas'); c.width = c.height = S; const g = c.getContext('2d');
+    let r = seed * 9301 + 49297; const rnd = () => ((r = (r * 9301 + 49297) % 233280) / 233280);
+    const stroke = (x0, y0, x1, y1, w) => {   // a brush stroke: fat in the middle, tapered ends, a wobbly edge
+      const n = 28, L = [], R = [], dx = x1 - x0, dy = y1 - y0, len = Math.hypot(dx, dy), nx = -dy / len, ny = dx / len, bend = (rnd() - 0.5) * 14;
+      for (let i = 0; i <= n; i++) { const t = i / n, taper = Math.pow(Math.sin(Math.PI * Math.min(1, 0.12 + t * 0.9)), 0.6), ww = w * taper * (0.9 + rnd() * 0.2), bx = Math.sin(Math.PI * t) * bend;
+        const cx = x0 + dx * t + nx * bx, cy = y0 + dy * t + ny * bx; L.push([cx + nx * ww, cy + ny * ww]); R.push([cx - nx * ww, cy - ny * ww]); }
+      g.beginPath(); g.moveTo(...L[0]); for (const q of L.slice(1)) g.lineTo(...q); for (const q of R.reverse()) g.lineTo(...q); g.closePath();
+    };
+    const s0 = r;
+    const draw = (fill, grow) => { r = s0; g.fillStyle = fill; g.strokeStyle = fill; g.lineWidth = grow; g.lineJoin = 'round'; g.lineCap = 'round';
+      stroke(58 + rnd() * 8, 60 + rnd() * 8, 196 - rnd() * 8, 194 - rnd() * 8, 20); g.fill(); if (grow) g.stroke();
+      stroke(196 - rnd() * 8, 58 + rnd() * 8, 60 + rnd() * 8, 196 - rnd() * 8, 18); g.fill(); if (grow) g.stroke(); };
+    g.save(); g.translate(7, 8); draw('#141414', 40); g.restore();   // hard offset shadow
+    draw('#141414', 40);                                               // black outline
+    draw('#ffffff', 26);                                               // white rim
+    draw('#141414', 0);                                                // the ink
+    g.fillStyle = '#ffffff'; g.beginPath(); g.ellipse(104, 98, 9, 4.5, -0.8, 0, 7); g.fill();   // a cartoon highlight
+    const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; return t;
+  }
+  const inkTex = [1, 2, 3].map(inkTexture);
+  const blotM = new THREE.MeshBasicMaterial({ color: 0x141414, transparent: true, opacity: 0.85, side: THREE.DoubleSide });
+  let marks = [];
+  function inkMark(k, size) {
+    const g = new THREE.Group();
+    const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: inkTex[k % 3], transparent: true, alphaTest: 0.5, depthWrite: true })); sp.scale.set(size, size, 1); sp.position.y = size * 0.6; g.add(sp);
+    const blot = new THREE.Mesh(new THREE.CircleGeometry(size * 0.2, 20), blotM); blot.rotation.x = -Math.PI / 2; blot.scale.set(1, 0.8, 1); blot.position.y = 0.06; g.add(blot);
+    return { g, sp, blot, size, phase: k * 1.37 };
+  }
+  /** pop: the marks pop in one after another, nearest the hub first, over ~1.6 s */
+  function syncInfra(points = [], hubs = [], { pop = false } = {}) {
+    while (infra.children.length) { const c = infra.children.pop(); c.traverse((o) => { o.geometry?.dispose?.(); if (o.isSprite) o.material.dispose(); }); }
+    marks = [];
+    const now = performance.now() / 1000, order = [...points].sort((a, b) => Math.hypot(a.x, a.z) - Math.hypot(b.x, b.z));
+    order.forEach((p, i) => {
+      const y = SLAB + (p.y ?? 0), m = inkMark(i, p.type === 'rooftop' ? 3.6 : p.type === 'locker' ? 2.6 : 2.8), g = new THREE.Group(); g.add(m.g);
+      if (p.type === 'locker') { m.g.position.z = 0.4; const body = new THREE.Mesh(new THREE.BoxGeometry(1.0, 0.75, 0.55), M.light); body.position.set(0, 0.375, -1.4); body.castShadow = true; g.add(body); }
+      g.position.set(p.x, y, p.z); infra.add(g);
+      m.at = pop ? now + i / Math.max(1, order.length - 1) * 1.6 : -1; marks.push(m);
+    });
+    for (const h of hubs) if (h.roof) { const plate = new THREE.Mesh(new THREE.BoxGeometry(3.6, 0.08, 3.6), M.mid); plate.position.set(h.x, SLAB + h.y + 0.04, h.z); infra.add(plate); }
+    animateInfra(now);
+  }
+  const easeBack = (k) => { const c1 = 2.2, c3 = c1 + 1; return 1 + c3 * Math.pow(k - 1, 3) + c1 * Math.pow(k - 1, 2); };   // overshoots, then settles
+  function animateInfra(now = performance.now() / 1000, zoomK = 1) {
+    for (const m of marks) {
+      const k = m.at < 0 ? 1 : (now - m.at) / 0.42;
+      if (k <= 0) { m.sp.visible = false; m.blot.visible = false; continue; }
+      m.sp.visible = true; m.blot.visible = true;
+      const popS = k >= 1 ? 1 : Math.max(0.01, easeBack(k)), br = Math.sin(now * 2.3 + m.phase);
+      const sz = m.size * zoomK, sc = sz * popS * (1 + 0.035 * br);
+      m.sp.scale.set(sc, sc * (1 - 0.03 * br), 1); m.sp.position.y = sz * 0.6 + sz * 0.07 * br;   // a slow bob and squash
+      m.blot.scale.set(popS * (1 - 0.06 * br), popS * 0.8 * (1 - 0.06 * br), 1);
+    }
+  }
+  /** forget every actor mesh (a new world, possibly with another fleet size) */
+  function clear() {
+    for (const h of drones ?? []) root.remove(h.g, h.parcel, h.tether);
+    drones = null;
+    for (const m of [...agentMeshes.values(), ...cars.values(), ...parcels.values(), ...birds]) root.remove(m);
+    for (const v of clouds.values()) root.remove(v.pts);
+    agentMeshes.clear(); cars.clear(); parcels.clear(); clouds.clear(); birds.length = 0;
+    for (const t of trailState) for (const k of ['solid', 'dash']) if (t?.[k]) { trails.remove(t[k]); t[k].geometry.dispose(); }
+    trailState.length = 0; target.visible = false; backup.visible = false; sensorRing.visible = false;
+  }
+  return { sync, syncTrails, trails, renderCell, renderBig, projectWith, setMainOnly, resetCache, root, ISO, syncInfra, animateInfra, clear };
 }
