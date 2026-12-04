@@ -187,15 +187,21 @@ export function createStage({ scene, couriers, obstacles = () => [] }) {
   // x-ray: buildings stay whole (their windows and awnings are merged street decor, so a building cannot be cut away cleanly). When a building
   // stands between the camera and the drone, a pale-cyan "X-ray plate" copy of the drone (fill + edge lines) is drawn on top of it, and fades
   // out again once the drone is clear.
-  // Only the part of the drone that is hidden behind a building is drawn: the shader compares its own depth with the depth the ink pass stored for
-  // the real scene and discards every pixel that is not covered. Look: a dark translucent plate with fine scanlines and pale, film-white edge lines.
-  const XVERT = 'void main(){ gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.); }';
-  const XFRAG = `precision highp float; uniform sampler2D tDepth; uniform vec2 uRes; uniform vec3 uColor; uniform float uAlpha, uScan;
-    void main(){ float sd = texture2D(tDepth, gl_FragCoord.xy / uRes).x; if (gl_FragCoord.z <= sd + 0.0002) discard;
-      float a = uAlpha * (uScan > .5 ? .72 + .28 * step(.5, fract(gl_FragCoord.y / 3.)) : 1.); gl_FragColor = vec4(uColor, a); }`;
-  let ghostMat = null;
-  const xmat = (color, scan) => new THREE.ShaderMaterial({ vertexShader: XVERT, fragmentShader: XFRAG, transparent: true, depthTest: false, depthWrite: false, side: THREE.DoubleSide, uniforms: { tDepth: { value: null }, uRes: { value: new THREE.Vector2(1, 1) }, uColor: { value: new THREE.Color(color) }, uAlpha: { value: 0 }, uScan: { value: scan } } });
-  const ensureGhostMat = () => { ghostMat ??= { fill: xmat(0x0c0c0d, 1), line: xmat(0xffffff, 0) }; for (const m of Object.values(ghostMat)) { m.uniforms.tDepth.value = bigView.ink.depthTexture; m.uniforms.uRes.value.set(bigView.w, bigView.h); } };
+  // Only the part of the drone that is hidden behind a building is drawn. A depth-only pass of the scene WITHOUT the drone is compared per pixel with the
+  // ghost's own depth (so the drone never x-rays itself, and nothing is drawn where it is in plain view). Look: a faint dark silhouette with a soft blue glowing rim.
+  const XVERT = 'uniform float uInfl; void main(){ gl_Position = projectionMatrix * modelViewMatrix * vec4(position + normal * uInfl, 1.); }';
+  const XFRAG = `precision highp float; uniform sampler2D tDepth; uniform vec2 uRes; uniform vec3 uColor; uniform float uAlpha;
+    void main(){ float sd = texture2D(tDepth, gl_FragCoord.xy / uRes).x; if (gl_FragCoord.z <= sd + 0.0003) discard; gl_FragColor = vec4(uColor, uAlpha); }`;
+  let ghostMat = null, xDepth = null;
+  const xmat = (color, infl, add) => new THREE.ShaderMaterial({ vertexShader: XVERT, fragmentShader: XFRAG, transparent: true, depthTest: false, depthWrite: false, side: THREE.DoubleSide, blending: add ? THREE.AdditiveBlending : THREE.NormalBlending,
+    uniforms: { tDepth: { value: null }, uRes: { value: new THREE.Vector2(1, 1) }, uColor: { value: new THREE.Color(color) }, uAlpha: { value: 0 }, uInfl: { value: infl } } });
+  const XA = { halo2: 0.34, halo1: 0.5, fill: 0.5, line: 0.95 };
+  const ensureGhostMat = () => {
+    ghostMat ??= { halo2: xmat(0x2f8fff, 0.16, true), halo1: xmat(0x4fb0ff, 0.07, true), fill: xmat(0x07111c, 0, false), line: xmat(0xa8dcff, 0, false) };
+    if (!xDepth) { xDepth = new THREE.WebGLRenderTarget(4, 4, { depthBuffer: true, depthTexture: new THREE.DepthTexture(4, 4) }); xDepth.depthTexture.type = THREE.UnsignedIntType; }
+    if (xDepth.width !== bigView.w || xDepth.height !== bigView.h) xDepth.setSize(bigView.w, bigView.h);
+    for (const m of Object.values(ghostMat)) { m.uniforms.tDepth.value = xDepth.depthTexture; m.uniforms.uRes.value.set(bigView.w, bigView.h); }
+  };
   let ghost = null, ghostFor = -1, ghostA = 0;
   function ghostOf(i) {
     if (ghostFor === i && ghost) return ghost;
@@ -203,7 +209,12 @@ export function createStage({ scene, couriers, obstacles = () => [] }) {
     ghost = new THREE.Group(); ghost.matrixAutoUpdate = false; ghost.frustumCulled = false; ghostFor = i;
     const c = drones[i].g.clone(true); c.position.set(0, 0, 0); c.rotation.set(0, 0, 0); c.scale.set(1, 1, 1); ghost.add(c);
     const meshes = []; c.traverse((o) => { o.layers.set(1); o.frustumCulled = false; if (o.isSprite) o.visible = false; if (o.isMesh) meshes.push(o); });
-    for (const m of meshes) { m.material = ghostMat.fill; m.renderOrder = 60; const e = new THREE.LineSegments(new THREE.EdgesGeometry(m.geometry, 30), ghostMat.line); e.layers.set(1); e.renderOrder = 61; e.frustumCulled = false; m.add(e); }
+    const add = (m, geo, mat, ord, Cls = THREE.Mesh) => { const o = new Cls(geo, mat); o.layers.set(1); o.renderOrder = ord; o.frustumCulled = false; m.add(o); };
+    for (const m of meshes) {
+      add(m, m.geometry, ghostMat.halo2, 58); add(m, m.geometry, ghostMat.halo1, 59);
+      m.material = ghostMat.fill; m.renderOrder = 60;
+      add(m, new THREE.EdgesGeometry(m.geometry, 30), ghostMat.line, 61, THREE.LineSegments);
+    }
     ghost.visible = false; root.add(ghost); return ghost;
   }
   /** is something taller than the drone between it and the camera? */
@@ -217,7 +228,7 @@ export function createStage({ scene, couriers, obstacles = () => [] }) {
     ghostA = hit ? 1 : Math.max(0, ghostA - dt * 3);
     if (!drones?.[d.idx]) return () => {};
     const g = ghostOf(d.idx); g.matrix.copy(drones[d.idx].g.matrixWorld); g.matrixWorldNeedsUpdate = true; g.visible = ghostA > 0.01;
-    ghostMat.fill.uniforms.uAlpha.value = 0.62 * ghostA; ghostMat.line.uniforms.uAlpha.value = ghostA;
+    for (const k in XA) ghostMat[k].uniforms.uAlpha.value = XA[k] * ghostA;
     return () => { g.visible = false; };   // the main view never draws it
   }
   let camFocus = null, camKey = '', camAt = 0;
@@ -230,7 +241,12 @@ export function createStage({ scene, couriers, obstacles = () => [] }) {
     else { const k = 1 - Math.exp(-Math.min(0.25, now - camAt) * 5); camFocus.x += (tg.x - camFocus.x) * k; camFocus.y += (tg.y - camFocus.y) * k; camFocus.z += (tg.z - camFocus.z) * k; }
     camAt = now;
     faceFigures(dir); aim(bigView.cam, camFocus, halfH, W / H, dir);   // the view angle changes only when the user asks for it
-    const hideGhost = xray(d, dir, dts), restore = hideMain(); bigView.ink.render(scene, bigView.cam); restore(); hideGhost(); ctx2d.drawImage(bigView.canvas, 0, 0, W, H); return bigView.cam;
+    const hideGhost = xray(d, dir, dts), restore = hideMain();
+    if (ghost?.visible && drones?.[d.idx]) {   // depth of the world without this drone, for the per-pixel "is it covered?" test
+      const dg = drones[d.idx].g, was = dg.visible, r = bigView.renderer; dg.visible = false; bigView.cam.updateMatrixWorld();
+      r.setRenderTarget(xDepth); r.clear(); r.render(scene, bigView.cam); r.setRenderTarget(null); dg.visible = was;
+    }
+    bigView.ink.render(scene, bigView.cam); restore(); hideGhost(); ctx2d.drawImage(bigView.canvas, 0, 0, W, H); return bigView.cam;
   }
   const setMainOnly = (list) => { mainOnly = list.filter(Boolean); };
   const projectWith = (cam, p, w, h) => { const v = new THREE.Vector3(p.x, p.y ?? SLAB, p.z).project(cam); return { x: (v.x + 1) / 2 * w, y: (1 - v.y) / 2 * h, front: v.z < 1 }; };
