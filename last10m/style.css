@@ -466,3 +466,12 @@ body[data-mode="memory"] #l10-status { left: 16px; max-width: calc(100% - 32px);
 #l10-score .scr:has(> .hgrid) { position: relative; overflow: hidden; } #l10-score .scr > .hgrid { position: absolute; inset: 0; height: auto; }
 #l10-score .scr:has(> .hgrid) { min-height: clamp(400px, calc(100vh - 340px), 680px); }
 .rec-big { font-size: 30px; } .rec-s { font-size: 10.5px; line-height: 1.3; } .hc.rec { padding: 6px 12px; gap: 2px; }
+
+/* v3.1h: summary card, and the selected run outlined in the report */
+.hc.rec { background: #fff; color: var(--ink); border-color: var(--ink); align-items: stretch; justify-content: flex-start; gap: 3px; padding: 8px 14px; }
+.rec-t { font-size: 14px; font-weight: 700; } .rec-d { font-size: 11px; color: var(--muted); line-height: 1.3; }
+.rec-big { font-size: 34px; font-weight: 700; line-height: 1.05; color: #1FA463; } .rec-big small { font-size: 11.5px; font-weight: 500; color: var(--muted); }
+.rec-cols { display: flex; gap: 14px; margin-top: auto; border-top: 1px solid rgba(20,20,20,.12); padding-top: 5px; } .rec-cols > div { flex: 1; min-width: 0; font-size: 10.5px; line-height: 1.3; } .rec-cols b { display: block; font-size: 11.5px; } .rec-cols span { color: var(--muted); }
+#l10-score .rp3 > .sel { background: rgba(20,20,20,.05); box-shadow: inset 2px 0 0 var(--ink), inset -2px 0 0 var(--ink); } #l10-score .rp3 > .selT { box-shadow: inset 2px 0 0 var(--ink), inset -2px 0 0 var(--ink), inset 0 2px 0 var(--ink); } #l10-score .rp3 > .selB { box-shadow: inset 2px 0 0 var(--ink), inset -2px 0 0 var(--ink), inset 0 -2px 0 var(--ink); }
+.hc .hp { cursor: pointer; }
+.rec-big { font-size: 28px; } .rec-cols { gap: 10px; padding-top: 3px; } .rec-cols span { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; } .hc.rec { padding: 6px 12px; gap: 1px; }

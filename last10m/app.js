@@ -455,31 +455,36 @@ const HIST = [
   ['Density (average FAR)', '', (r) => densityOf(r), 0],
   ['Completed deliveries', '%', (r) => r.card.handedPct, 1], ['Average delivery time', ' min', (r) => r.card.toHandMin, -1], ['Residents walk', ' m', (r) => r.card.walkAvgM, -1],
   ['Fleet busy', '%', (r) => r.card.busyPct, -1], ['Events', '', (r) => r.card.eventsTotal, -1], ['Two-drone conflicts', '', (r) => r.card.conflicts, -1],
-  ['Homes', '', (r) => r.card.households, 0], null, ['Orders', '', (r) => r.card.received, 0], ['Moved to another spot', '', (r) => r.card.fallbacks, -1], ['Sent home', '', (r) => r.card.returned, -1]];
+  ['Homes', '', (r) => r.card.households, 0], ['Orders', '', (r) => r.card.received, 0], ['Moved to another spot', '', (r) => r.card.fallbacks, -1], ['Sent home', '', (r) => r.card.returned, -1], null];
 /** one line chart per measure across every run (it grows wider with the runs; the box scrolls). A measure with nothing to count is 0, never a gap. */
-function histChart([title, unit, fn, better]) {
-  const n = runs.length, W = Math.max(290, n * 58), H = 84, L = 22, R = 22, T = 16, B = 26, vals = runs.map((r) => fn(r) ?? 0), mn = Math.min(...vals), mx = Math.max(...vals), pad = (mx - mn) * 0.2 || Math.max(1, Math.abs(mx) * 0.1), lo = mn - pad, hi = mx + pad, span = hi - lo;
-  const X = (i) => (n === 1 ? W / 2 : L + i / (n - 1) * (W - L - R)), Y = (v) => T + (1 - (v - lo) / span) * (H - T - B);
-  const d = vals.map((v, i) => `${i ? 'L' : 'M'}${X(i).toFixed(1)} ${Y(v).toFixed(1)}`).join('');
-  const last = vals.at(-1), prev = n > 1 ? vals.at(-2) : null, delta = prev != null && last !== prev ? last - prev : 0, good = better === 0 || delta === 0 ? null : (better > 0) === (delta > 0);
-  return `<div class="hc"><div class="hh"><span>${title}</span><b>${fmtN(last, unit)}${delta ? ` <em style="color:${good == null ? MUTED : good ? '#2E9A57' : '#D93A26'}">${delta > 0 ? '▲' : '▼'}${Math.abs(+delta.toFixed(2))}</em>` : ''}</b></div>
-    <svg viewBox="0 0 ${W} ${H}" style="min-width:${W}px" role="img" aria-label="${esc(title)} for each run"><line x1="${L - 8}" x2="${W - R + 8}" y1="${H - B}" y2="${H - B}" stroke="${LIGHT}"/><path d="${d}" fill="none" stroke="${INK}" stroke-width="1.6"/>
-    ${vals.map((v, i) => `<g><circle cx="${X(i).toFixed(1)}" cy="${Y(v).toFixed(1)}" r="${i === n - 1 ? 5 : 3.6}" fill="${i === n - 1 ? INK : '#fff'}" stroke="${INK}" stroke-width="1.5"/><text x="${X(i).toFixed(1)}" y="${(Y(v) - 7).toFixed(1)}" text-anchor="middle" font-size="9" fill="${INK}">${v}</text><title>Run ${runs[i].n} · ${esc(runs[i].label)}: ${v}${unit}</title></g>`).join('')}
-    ${runs.map((r, i) => `<text x="${X(i).toFixed(1)}" y="${H - 15}" text-anchor="middle" font-size="9" fill="${MUTED}">${r.n}</text><text x="${X(i).toFixed(1)}" y="${H - 5}" text-anchor="middle" font-size="8" fill="${MUTED}">${esc(r.label)}</text>`).join('')}</svg></div>`;
+function histChart([title, unit, fn]) {
+  const n = runs.length, sel = Math.min(Math.max(repIx, 0), n - 1), W = Math.max(290, n * 58), H = 84, L = 22, R = 22, T = 16, B = 26, base = H - B, vals = runs.map((r) => fn(r) ?? 0), mn = Math.min(...vals), mx = Math.max(...vals), pad = (mx - mn) * 0.2 || Math.max(1, Math.abs(mx) * 0.1), lo = mn - pad, hi = mx + pad, span = hi - lo;
+  const X = (i) => (n === 1 ? W / 2 : L + i / (n - 1) * (W - L - R)), Y = (v) => T + (1 - (v - lo) / span) * (base - T);
+  const UP = '#1FA463', DN = '#D93A26', GREY = '#B4B0A8', dir = (i) => (i < 1 ? 0 : Math.sign(vals[i] - vals[i - 1])), col = (i) => (dir(i) > 0 ? UP : dir(i) < 0 ? DN : '#8E8B85');
+  const seg = (i, c, w) => `<line x1="${X(i - 1).toFixed(1)}" y1="${Y(vals[i - 1]).toFixed(1)}" x2="${X(i).toFixed(1)}" y2="${Y(vals[i]).toFixed(1)}" stroke="${c}" stroke-width="${w}" stroke-linecap="round"/>`;
+  const area = (i, c, op) => `<path d="M${X(i - 1).toFixed(1)} ${Y(vals[i - 1]).toFixed(1)}L${X(i).toFixed(1)} ${Y(vals[i]).toFixed(1)}L${X(i).toFixed(1)} ${base}L${X(i - 1).toFixed(1)} ${base}Z" fill="${c}" fill-opacity="${op}"/>`;
+  let fills = '', lines = '';
+  for (let i = 1; i < n; i++) { const on = i <= sel; fills += area(i, on ? col(i) : GREY, on ? 0.16 : 0.1); lines += seg(i, on ? col(i) : GREY, on ? 2.2 : 1.4); }
+  const cur = col(sel);
+  return `<div class="hc"><div class="hh"><span>${title}</span><b>${fmtN(vals[sel], unit)}</b></div>
+    <svg viewBox="0 0 ${W} ${H}" style="min-width:${W}px" role="img" aria-label="${esc(title)} for each run"><line x1="${L - 8}" x2="${W - R + 8}" y1="${base}" y2="${base}" stroke="${LIGHT}"/>${fills}
+    <line x1="${X(sel).toFixed(1)}" x2="${X(sel).toFixed(1)}" y1="${T - 6}" y2="${base}" stroke="${cur}" stroke-width="1" stroke-dasharray="2 3" opacity=".7"/>${lines}
+    ${vals.map((v, i) => `<g class="hp" data-hrun="${i}"><rect x="${(X(i) - 14).toFixed(1)}" y="0" width="28" height="${H}" fill="transparent"/><circle cx="${X(i).toFixed(1)}" cy="${Y(v).toFixed(1)}" r="${i === sel ? 5 : 2.6}" fill="${i === sel ? cur : i < sel ? col(i) : GREY}" stroke="${i === sel ? '#fff' : 'none'}" stroke-width="1.6"/><text x="${X(i).toFixed(1)}" y="${(Y(v) - 8).toFixed(1)}" text-anchor="middle" font-size="${i === sel ? 10 : 9}" font-weight="${i === sel ? 700 : 400}" fill="${i === sel ? INK : MUTED}">${v}</text><title>Run ${runs[i].n} · ${esc(runs[i].label)}: ${v}${unit}</title></g>`).join('')}
+    ${runs.map((r, i) => `<text x="${X(i).toFixed(1)}" y="${H - 14}" text-anchor="middle" font-size="9" font-weight="${i === sel ? 700 : 400}" fill="${i === sel ? INK : MUTED}">${r.n}</text><text x="${X(i).toFixed(1)}" y="${H - 4}" text-anchor="middle" font-size="8" fill="${MUTED}">${esc(r.label)}</text>`).join('')}</svg></div>`;
 }
-/** the ideal fleet: every run is scored on what residents got (completed deliveries, speed, calm airspace) against what it cost (drones); the best run, scaled to the newest city by homes, is the proposal */
-function recommendHTML() {
-  const q = (r) => r.card.handedPct - 2 * (r.card.toHandMin ?? 0) - 0.4 * r.card.conflicts - 0.3 * r.plan.drones;
-  const best = runs.reduce((b, r) => (q(r) > q(b) ? r : b), runs[0]), last = runs.at(-1), c = best.card;
-  const per100 = best.plan.drones / Math.max(1, c.households) * 100, rec = Math.max(1, Math.round(per100 * last.card.households / 100));
-  const busy = c.busyPct >= 85 && c.handedPct < 90 ? 'The fleet was busy nearly all the time, so a couple more drones could help.' : c.busyPct < 50 ? 'Drones sat idle half the time; fewer would do.' : 'Load and service are in balance.';
-  return `<div class="hc rec"><div class="hh"><span>Ideal number of drones</span></div><div class="rec-big">${rec}<small> drones</small></div>
-    <div class="rec-s">Best: run ${best.n} (${best.plan.drones} drones) · ${c.handedPct}% delivered · ${c.toHandMin ?? 0} min · ${c.conflicts} conflicts</div>
-    <div class="rec-s">≈ ${per100.toFixed(1)} per 100 homes at density ${densityOf(last)} (FAR) · ${busy}${runs.length < 3 ? ' Run other drone counts to sharpen this.' : ''}</div></div>`;
+/** a plain-language summary of every run so far: no extrapolation, only what the runs showed */
+function summaryHTML() {
+  const q = (r) => r.card.handedPct * 1000 - (r.card.toHandMin ?? 0) * 10 - r.card.conflicts - r.plan.drones * 0.01;
+  const best = runs.reduce((b, r) => (q(r) > q(b) ? r : b), runs[0]), c = best.card;
+  const lean = runs.filter((r) => r.card.handedPct >= c.handedPct - 5).reduce((b, r) => (r.plan.drones < b.plan.drones ? r : b), best);
+  const dr = runs.map((r) => r.plan.drones), spread = Math.min(...dr) === Math.max(...dr) ? `every run used ${dr[0]} drones` : `${Math.min(...dr)}–${Math.max(...dr)} drones tried`;
+  return `<div class="hc rec"><div class="rec-t">Summary</div><div class="rec-d">${runs.length} run${runs.length > 1 ? 's' : ''} · ${spread}</div>
+    <div class="rec-big">${c.handedPct}%<small> completed · ${c.toHandMin ?? 0} min average</small></div>
+    <div class="rec-cols"><div><b>Run ${best.n}</b><span>Best service · ${best.plan.drones} drones · ${c.conflicts} conflicts · ${c.busyPct}% busy</span></div><div><b>Run ${lean.n}</b><span>Fewest drones within 5 points of the best · ${lean.plan.drones} drones · ${lean.card.handedPct}%</span></div></div></div>`;
 }
 function historyHTML() {
   return `${tabsHTML()}<div class="sc-head"><div><h2>History</h2></div></div>
-    <div class="scr"><div class="hgrid">${HIST.map((h) => (h ? histChart(h) : recommendHTML())).join('')}</div></div>
+    <div class="scr"><div class="hgrid">${HIST.map((h) => (h ? histChart(h) : summaryHTML())).join('')}</div></div>
     <div class="sc-foot"><button type="button" class="black" data-sc="close">Change the plan and run again</button></div>`;
 }
 function renderScore() {
@@ -497,8 +502,8 @@ function renderScore() {
       <div class="cnr"></div>${rs.map((r) => `<div class="ch">Run ${r.n} · ${esc(r.label)}<span class="sub" style="display:block;font-weight:400">${r.plan.centres.length} centre${r.plan.centres.length > 1 ? 's' : ''} · ${r.plan.drones} drones · ${r.plan.memory}</span>${r.sameAs ? `<span class="same">same plan as run ${r.sameAs} · ${r.plan.memory === 'fresh' ? 'fresh memory: a repeat' : `memory from run ${r.sameAs}`}</span>` : ''}</div>`).join('')}
       <div class="rh">The city</div>${cell((c, r, i) => `<div class="cityrow"><svg class="thumb" viewBox="-62 -62 124 124">${lotsSVG(r.built.lots)}${infraSVG(r.built.infra)}${clustersSVG(r.world.state, { r: 2.6 })}</svg><div class="evn"><span class="big">${c.eventsTotal}${arrow(c.eventsTotal, P(i)?.eventsTotal, -1)}</span><span class="sub">events</span><span class="sub">${c.conflicts} conflicts</span></div></div>`)}
       <div class="rh">Homes · orders</div>${cell((c, r, i) => big(c.households, '', `${c.received} orders in ${SHIFT_MIN} min`, P(i)?.households, 1))}
-      <div class="rh">In residents' hands</div>${cell((c, r, i) => big(c.handedPct, '%', `${c.handedN} of ${c.received} · ${c.backlog} still waiting for a drone`, P(i)?.handedPct, 1))}
-      <div class="rh">Order → hands</div>${cell((c, r, i) => big(c.toHandMin, ' min', `flight ${fmtN(c.flightMin, ' min')}`, P(i)?.toHandMin, -1))}
+      <div class="rh">Completed deliveries</div>${cell((c, r, i) => big(c.handedPct, '%', `${c.handedN} of ${c.received} · ${c.backlog} still waiting for a drone`, P(i)?.handedPct, 1))}
+      <div class="rh">Average delivery time</div>${cell((c, r, i) => big(c.toHandMin, ' min', `flight ${fmtN(c.flightMin, ' min')}`, P(i)?.toHandMin, -1))}
       <div class="rh">Drop points</div>${cell((c, r, i) => { return `${bars([['yard', c.points.private, maxYard, INK, c.points.private], ['roof', c.points.rooftop, maxBox, MUTED, c.points.rooftop], ['locker', c.points.locker, maxBox, '#B9B5AE', c.points.locker]])}<span class="sub">${r.built.infra.hubs.length} hub${r.built.infra.hubs.length > 1 ? 's' : ''}</span>`; })}
       <div class="rh">Residents walk</div>${cell((c, r, i) => big((c.walkAvgM ?? 0), ' m', `longest ${fmtN(c.walkMaxM ?? 0, ' m')} · ${c.liftFloors != null ? `lift ${Math.round(c.liftFloors)} floors` : 'no lifts'} · ${c.coveragePct}% within 200 m`, P(i)?.walkAvgM, -1))}
       <div class="rh">Fairness: in hands by home type</div>${cell((c) => bars(['house', 'mid', 'tower'].map((k) => [k === 'mid' ? '4–8 fl.' : k, c.fair[k].handedPct ?? 0, 100, k === 'tower' ? INK : k === 'mid' ? MUTED : '#B9B5AE', c.fair[k].orders ? `${c.fair[k].handedPct}%` : '—'])))}
@@ -508,6 +513,7 @@ function renderScore() {
     </div></div>
     <div class="rp-legend">${STATE.map(([k, l, c]) => `<span><i style="background:${c}"></i>${l}</span>`).join('')}</div>
     <div class="sc-foot"><button type="button" class="black" data-sc="close">Change the plan and run again</button>${mode === 'memory' ? '' : '<button type="button" class="pill" data-sc="memory">Open Memory</button>'}</div>`;
+  const g = el.querySelector('.rp3'); if (g) { const k = rs.length + 1, ch = [...g.children], rows = Math.ceil(ch.length / k); ch.forEach((d, j) => { if (j % k === repIx + 1) d.classList.add('sel', ...(j < k ? ['selT'] : []), ...(j >= (rows - 1) * k ? ['selB'] : [])); }); }
   statusSig = ''; renderStatus();
 }
 $('l10-score').addEventListener('click', (e) => {
