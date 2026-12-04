@@ -307,10 +307,10 @@ function renderSide() {
 let statusSig = '';
 function renderStatus() {
   const el = $('l10-status'), liveN = run && !run.done ? run.n : null;
-  el.hidden = !runs.length && liveN == null; if (el.hidden) return;
-  const sel = mode === 'memory' ? memIx : scoreOpen ? repIx : -1, sig = `${runs.map((r) => r.n).join()}|${liveN}|${sel}|${mode}`;
+  el.hidden = mode !== 'memory' || !runs.length; if (el.hidden) return;
+  const sel = memIx, sig = `${runs.map((r) => r.n).join()}|${liveN}|${sel}|${mode}`;
   if (sig === statusSig) return; statusSig = sig;
-  el.innerHTML = `<span class="rl">Runs</span>${runs.map((r, i) => `<button type="button" class="rb" data-rb="${i}" aria-pressed="${i === sel}" title="Run ${r.n} · ${esc(r.label)} · ${r.plan.drones} drones · ${r.card.eventsTotal} events">${r.n}</button>`).join('')}${liveN != null ? `<span class="rb live" title="Run ${liveN} is running">${liveN}</span>` : ''}`;
+  el.innerHTML = `<span class="rl">Runs</span>${runs.map((r, i) => `<button type="button" class="rb" data-rb="${i}" aria-pressed="${i === sel}" title="Run ${r.n} · ${esc(r.label)} · ${r.plan.drones} drones · ${r.card.eventsTotal} events">${r.n}</button>`).join('')}`;
 }
 function selectRun(i) {
   if (!runs[i]) return; repIx = memIx = i;
@@ -346,7 +346,6 @@ function renderMemory() {
   const counts = Object.fromEntries(EVENT_TYPES.map((t) => [t, S.events.filter((e) => e.type === t).length]));
   el.innerHTML = `<div class="p-head"><div><h2>Memory</h2></div><span class="grow"></span>
       <button type="button" class="pill" data-mrep="1">Report</button><button type="button" class="black" data-reuse="${memIx}" title="Load this run's plan and fleet into the plan card, to change it and run again">Start from this run</button></div>
-    <div class="m-runs" role="group" aria-label="Every run of this session">${runs.map((q, i) => `<button type="button" data-mrun="${i}" aria-pressed="${i === memIx}"><b>Run ${q.n}</b> · ${esc(q.label)} · ${q.plan.drones} drones<span>${q.card.handedPct}% in hands</span></button>`).join('')}</div>
     <svg class="plan-svg" id="l10-memsvg" viewBox="-62 -62 124 124" role="img" aria-label="Run ${r.n} on the plan: drop points, routes and events">${lotsSVG(b.lots)}${tracksSVG(S)}${infraSVG(b.infra, { click: true })}${clustersSVG(S, { click: true })}
       ${S.drones.map((d) => `<g class="clk" data-drone="${d.id}"><circle cx="${d.x.toFixed(1)}" cy="${d.z.toFixed(1)}" r="1.5" fill="#fff" stroke="${INK}" stroke-width=".5"/><text x="${d.x.toFixed(1)}" y="${(d.z - 2).toFixed(1)}" text-anchor="middle" font-size="2" fill="${INK}">${d.id.slice(2)}</text></g>`).join('')}</svg>
     <div class="m-events">${EVENT_TYPES.filter((t) => counts[t]).map((t) => `<button type="button" data-ftype="${t}" aria-pressed="${memFocus.has(t)}">${evIcon(t, 22)}${esc(TITLE[t])} ×${counts[t]}</button>`).join('') || '<span class="small" style="border:0">No events in this run.</span>'}</div>`;
@@ -450,50 +449,53 @@ function ganttSVG(S) {
 const arrow = (cur, prev, better) => { if (prev == null || cur == null || cur === prev) return ''; const up = cur > prev, good = better > 0 ? up : !up; return ` <em style="font-style:normal;font-size:11px;font-weight:600;color:${good ? '#2E9A57' : '#D93A26'}">${up ? '▲' : '▼'}${Math.abs(+(cur - prev).toFixed(1))}</em>`; };
 const tabsHTML = () => `<div class="sc-tabs" role="tablist"><button type="button" role="tab" data-sc="tab-report" aria-pressed="${repTab === 'report'}">Report</button><button type="button" role="tab" data-sc="tab-history" aria-pressed="${repTab === 'history'}">History</button><button type="button" class="pill" data-sc="close">Close</button></div>`;
 /** one small line chart per measure across every run: see what a change of plan, drones or memory did to the numbers */
+/** the density level of a run, from its plan: the mean FAR (floor-area ratio) over the lots the planner shaped */
+const densityOf = (r) => { const L = r.built.lots.filter((l) => !l.fixed && l.far != null); return L.length ? +(L.reduce((a, l) => a + l.far, 0) / L.length).toFixed(2) : 0; };
 const HIST = [
-  ['In residents\' hands', '%', (c) => c.handedPct, 1], ['Order → hands', ' min', (c) => c.toHandMin, -1], ['Residents walk', ' m', (c) => c.walkAvgM, -1],
-  ['Fleet busy', '%', (c) => c.busyPct, -1], ['Events', '', (c) => c.eventsTotal, -1], ['Two-drone conflicts', '', (c) => c.conflicts, -1],
-  ['Homes', '', (c) => c.households, 0], ['Orders', '', (c) => c.received, 0], ['Moved to another spot', '', (c) => c.fallbacks, -1], ['Sent home', '', (c) => c.returned, -1]];
+  ['Density (average FAR)', '', (r) => densityOf(r), 0],
+  ['In residents\' hands', '%', (r) => r.card.handedPct, 1], ['Order → hands', ' min', (r) => r.card.toHandMin, -1], ['Residents walk', ' m', (r) => r.card.walkAvgM, -1],
+  ['Fleet busy', '%', (r) => r.card.busyPct, -1], ['Events', '', (r) => r.card.eventsTotal, -1], ['Two-drone conflicts', '', (r) => r.card.conflicts, -1],
+  ['Homes', '', (r) => r.card.households, 0], ['Orders', '', (r) => r.card.received, 0], ['Moved to another spot', '', (r) => r.card.fallbacks, -1], ['Sent home', '', (r) => r.card.returned, -1]];
+/** one line chart per measure across every run (it grows wider with the runs; the box scrolls). A measure with nothing to count is 0, never a gap. */
 function histChart([title, unit, fn, better]) {
-  const W = 250, H = 96, L = 14, R = 14, T = 20, B = 16, vals = runs.map((r) => fn(r.card)), nums = vals.filter((v) => v != null), mn = Math.min(...nums), mx = Math.max(...nums), pad = (mx - mn) * 0.2 || Math.max(1, Math.abs(mx) * 0.1), lo = mn - pad, hi = mx + pad, span = hi - lo;   // each chart is scaled to its own range, so a small change is visible
-  const X = (i) => (runs.length === 1 ? (W) / 2 : L + i / (runs.length - 1) * (W - L - R)), Y = (v) => T + (1 - (v - lo) / span) * (H - T - B);
-  let d = '', pen = false; vals.forEach((v, i) => { if (v == null) { pen = false; return; } d += `${pen ? 'L' : 'M'}${X(i).toFixed(1)} ${Y(v).toFixed(1)}`; pen = true; });
-  const last = vals.at(-1), prev = vals.length > 1 ? vals.at(-2) : null, delta = last != null && prev != null && last !== prev ? last - prev : 0, good = better === 0 || delta === 0 ? null : (better > 0) === (delta > 0);
-  return `<div class="hc"><div class="hh"><span>${title}</span><b>${fmtN(last, unit)}${delta ? ` <em style="color:${good == null ? MUTED : good ? '#2E9A57' : '#D93A26'}">${delta > 0 ? '▲' : '▼'}${Math.abs(+delta.toFixed(1))}</em>` : ''}</b></div>
-    <svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(title)} for each run"><line x1="${L}" x2="${W - R}" y1="${H - B}" y2="${H - B}" stroke="${LIGHT}"/><path d="${d}" fill="none" stroke="${INK}" stroke-width="1.6"/>
-    ${vals.map((v, i) => v == null ? '' : `<g class="hp" data-hrun="${i}"><circle cx="${X(i).toFixed(1)}" cy="${Y(v).toFixed(1)}" r="${i === repIx ? 5 : 3.6}" fill="${i === repIx ? INK : '#fff'}" stroke="${INK}" stroke-width="1.5"/><text x="${X(i).toFixed(1)}" y="${(Y(v) - 7).toFixed(1)}" text-anchor="middle" font-size="9" fill="${INK}">${v}</text><title>Run ${runs[i].n}: ${v}${unit}</title></g>`).join('')}
-    ${runs.map((r, i) => `<text x="${X(i).toFixed(1)}" y="${H - 3}" text-anchor="middle" font-size="9" fill="${MUTED}">${r.n}</text>`).join('')}</svg></div>`;
+  const n = runs.length, W = Math.max(250, n * 58), H = 104, L = 22, R = 22, T = 20, B = 28, vals = runs.map((r) => fn(r) ?? 0), mn = Math.min(...vals), mx = Math.max(...vals), pad = (mx - mn) * 0.2 || Math.max(1, Math.abs(mx) * 0.1), lo = mn - pad, hi = mx + pad, span = hi - lo;
+  const X = (i) => (n === 1 ? W / 2 : L + i / (n - 1) * (W - L - R)), Y = (v) => T + (1 - (v - lo) / span) * (H - T - B);
+  const d = vals.map((v, i) => `${i ? 'L' : 'M'}${X(i).toFixed(1)} ${Y(v).toFixed(1)}`).join('');
+  const last = vals.at(-1), prev = n > 1 ? vals.at(-2) : null, delta = prev != null && last !== prev ? last - prev : 0, good = better === 0 || delta === 0 ? null : (better > 0) === (delta > 0);
+  return `<div class="hc" style="min-width:${W + 20}px"><div class="hh"><span>${title}</span><b>${fmtN(last, unit)}${delta ? ` <em style="color:${good == null ? MUTED : good ? '#2E9A57' : '#D93A26'}">${delta > 0 ? '▲' : '▼'}${Math.abs(+delta.toFixed(2))}</em>` : ''}</b></div>
+    <svg viewBox="0 0 ${W} ${H}" style="width:${W}px" role="img" aria-label="${esc(title)} for each run"><line x1="${L - 8}" x2="${W - R + 8}" y1="${H - B}" y2="${H - B}" stroke="${LIGHT}"/><path d="${d}" fill="none" stroke="${INK}" stroke-width="1.6"/>
+    ${vals.map((v, i) => `<g><circle cx="${X(i).toFixed(1)}" cy="${Y(v).toFixed(1)}" r="${i === n - 1 ? 5 : 3.6}" fill="${i === n - 1 ? INK : '#fff'}" stroke="${INK}" stroke-width="1.5"/><text x="${X(i).toFixed(1)}" y="${(Y(v) - 7).toFixed(1)}" text-anchor="middle" font-size="9" fill="${INK}">${v}</text><title>Run ${runs[i].n} · ${esc(runs[i].label)}: ${v}${unit}</title></g>`).join('')}
+    ${runs.map((r, i) => `<text x="${X(i).toFixed(1)}" y="${H - 15}" text-anchor="middle" font-size="9" fill="${MUTED}">${r.n}</text><text x="${X(i).toFixed(1)}" y="${H - 5}" text-anchor="middle" font-size="8" fill="${MUTED}">${esc(r.label)}</text>`).join('')}</svg></div>`;
 }
 function historyHTML() {
-  const sets = runs.map((r) => `<span class="hs${runs[repIx] === r ? ' on' : ''}" data-hrun="${runs.indexOf(r)}"><b>${r.n}</b>${esc(r.label)} · ${r.plan.drones} drones · ${r.plan.memory}</span>`).join('');
-  return `${tabsHTML()}<div class="sc-head"><div><h2>History · ${runs.length} run${runs.length > 1 ? 's' : ''} of this visit</h2><span class="small">one chart per measure · the dot you press opens that run · the ▲▼ is the last run against the one before</span></div></div>
-    <div class="hgrid">${HIST.map(histChart).join('')}</div><div class="hsets">${sets}</div>
+  return `${tabsHTML()}<div class="sc-head"><div><h2>History</h2></div></div>
+    <div class="scr"><div class="hgrid">${HIST.map(histChart).join('')}</div></div>
     <div class="sc-foot"><button type="button" class="black" data-sc="close">Change the plan and run again</button></div>`;
 }
 function renderScore() {
   const el = $('l10-score'); el.hidden = !scoreOpen || !runs.length; if (el.hidden) return;
   if (!runs[repIx]) repIx = runs.length - 1;
-  const first = Math.max(0, repIx - 2), rs = runs.slice(first, repIx + 1), cards = rs.map((r) => r.card);   // the selected run and the two before it, side by side
+  const first = 0, rs = runs, cards = rs.map((r) => r.card);   // every run of the visit, side by side
   if (repTab === 'history') { el.innerHTML = historyHTML(); return; }
   const cell = (fn) => rs.map((r, i) => `<div>${fn(cards[i], r, i)}</div>`).join('');
   const big = (v, u, sub, pv, better) => `<span class="big">${fmtN(v, u)}${arrow(v, pv, better)}</span>${sub ? `<span class="sub">${sub}</span>` : ''}`;
   const P = (i) => (i > 0 ? cards[i - 1] : first > 0 ? runs[first - 1].card : null);
   const bars = (rows) => `<div class="bars3">${rows.map(([l, v, max, col, txt]) => `<div class="r"><span>${l}</span><span class="tr"><i style="width:${max ? Math.min(100, v / max * 100) : 0}%;background:${col}"></i></span><b>${txt}</b></div>`).join('')}</div>`;
   const maxWalk = Math.max(1, ...cards.map((c) => c?.walkMaxM ?? 0)), maxYard = Math.max(1, ...cards.map((c) => c.points.private)), maxBox = Math.max(1, ...cards.map((c) => Math.max(c.points.rooftop, c.points.locker)));
-  el.innerHTML = `${tabsHTML()}<div class="sc-head"><div><h2>Report · ${rs.length === 1 ? `run ${rs[0].n}` : `runs ${rs[0].n}–${rs.at(-1).n} side by side`}</h2><span class="small">each run is one ${SHIFT_MIN}-minute shift${rs.length > 1 ? ' · ▲▼ against the run to its left' : ' · change the plan and run again to compare'}${rs.some((r, i) => i > 0 && r.sameAs === rs[i - 1].n && r.plan.memory !== 'fresh') ? ' · between two runs of the same plan, ▲▼ is what the drones learned' : ''}</span></div><button type="button" class="pill" data-sc="close">Close</button></div>
-    <div class="rp3" style="grid-template-columns:130px repeat(${rs.length}, minmax(0, 1fr))">
+  el.innerHTML = `${tabsHTML()}<div class="sc-head"><div><h2>Report</h2></div><button type="button" class="pill" data-sc="close">Close</button></div>
+    <div class="scr"><div class="rp3" style="grid-template-columns:130px repeat(${rs.length}, minmax(230px, 1fr))">
       <div class="cnr"></div>${rs.map((r) => `<div class="ch">Run ${r.n} · ${esc(r.label)}<span class="sub" style="display:block;font-weight:400">${r.plan.centres.length} centre${r.plan.centres.length > 1 ? 's' : ''} · ${r.plan.drones} drones · ${r.plan.memory}</span>${r.sameAs ? `<span class="same">same plan as run ${r.sameAs} · ${r.plan.memory === 'fresh' ? 'fresh memory: a repeat' : `memory from run ${r.sameAs}`}</span>` : ''}</div>`).join('')}
       <div class="rh">The city</div>${cell((c, r) => `<div class="cityrow"><svg class="thumb" viewBox="-62 -62 124 124">${lotsSVG(r.built.lots)}${infraSVG(r.built.infra)}${clustersSVG(r.world.state, { r: 2.6 })}</svg><div class="evn"><span class="big">${c.eventsTotal}</span><span class="sub">events</span><span class="sub">${c.conflicts} conflicts</span></div></div>`)}
       <div class="rh">Homes · orders</div>${cell((c, r, i) => big(c.households, '', `${c.received} orders in ${SHIFT_MIN} min`, P(i)?.households, 1))}
       <div class="rh">In residents' hands</div>${cell((c, r, i) => big(c.handedPct, '%', `${c.handedN} of ${c.received} · ${c.backlog} still waiting for a drone`, P(i)?.handedPct, 1))}
       <div class="rh">Order → hands</div>${cell((c, r, i) => big(c.toHandMin, ' min', `flight ${fmtN(c.flightMin, ' min')}`, P(i)?.toHandMin, -1))}
       <div class="rh">Drop points</div>${cell((c, r, i) => { return `${bars([['yard', c.points.private, maxYard, INK, c.points.private], ['roof', c.points.rooftop, maxBox, MUTED, c.points.rooftop], ['locker', c.points.locker, maxBox, '#B9B5AE', c.points.locker]])}<span class="sub">${r.built.infra.hubs.length} hub${r.built.infra.hubs.length > 1 ? 's' : ''}</span>`; })}
-      <div class="rh">Residents walk</div>${cell((c, r, i) => big(c.walkAvgM, ' m', `longest ${fmtN(c.walkMaxM, ' m')} · ${c.liftFloors != null ? `lift ${Math.round(c.liftFloors)} floors` : 'no lifts'} · ${c.coveragePct}% within 200 m`, P(i)?.walkAvgM, -1))}
+      <div class="rh">Residents walk</div>${cell((c, r, i) => big((c.walkAvgM ?? 0), ' m', `longest ${fmtN(c.walkMaxM ?? 0, ' m')} · ${c.liftFloors != null ? `lift ${Math.round(c.liftFloors)} floors` : 'no lifts'} · ${c.coveragePct}% within 200 m`, P(i)?.walkAvgM, -1))}
       <div class="rh">Fairness: in hands by home type</div>${cell((c) => bars(['house', 'mid', 'tower'].map((k) => [k === 'mid' ? '4–8 fl.' : k, c.fair[k].handedPct ?? 0, 100, k === 'tower' ? INK : k === 'mid' ? MUTED : '#B9B5AE', c.fair[k].orders ? `${c.fair[k].handedPct}%` : '—'])))}
       <div class="rh">Walk by home type</div>${cell((c) => bars(['house', 'mid', 'tower'].map((k) => [k === 'mid' ? '4–8 fl.' : k, c.fair[k].walkM ?? 0, maxWalk, '#8E8B85', c.fair[k].walkM != null ? `${Math.round(c.fair[k].walkM)} m` : '—'])))}
       <div class="rh">Fleet</div>${cell((c, r, i) => `${big(c.busyPct, '% busy', `${c.drones} drones · ${c.conflicts} conflicts`, P(i)?.busyPct, -1)}${ganttSVG(r.world.state)}`)}
       <div class="rh">Events</div>${cell((c) => `<div class="icons">${EVENT_TYPES.filter((t) => c.byType[t]).map((t) => `<span>${evIcon(t, 16)}×${c.byType[t]}</span>`).join('') || '<span class="sub">none</span>'}</div><span class="sub">${c.fallbacks} moved to another spot · ${c.returned} sent home</span>`)}
-    </div>
+    </div></div>
     <div class="rp-legend">${STATE.map(([k, l, c]) => `<span><i style="background:${c}"></i>${l}</span>`).join('')}</div>
     <div class="sc-foot"><button type="button" class="black" data-sc="close">Change the plan and run again</button>${mode === 'memory' ? '' : '<button type="button" class="pill" data-sc="memory">Open Memory</button>'}</div>`;
   statusSig = ''; renderStatus();

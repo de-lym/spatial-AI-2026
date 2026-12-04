@@ -449,3 +449,9 @@ body[data-mode="memory"] #l10-status { left: 16px; max-width: calc(100% - 32px);
 #l10-memory .p-head .black { flex: none; min-height: 36px; padding: 0 16px; border-radius: 999px; border: 0; background: var(--ink); color: #fff; font-weight: 600; cursor: pointer; }
 #l10-memory .p-head .grow { flex: 1; } #l10-memory .p-head .pill { flex: none; }
 #l10-memory .m-runs { padding: 2px 2px 4px; }
+
+/* v3.1d: the report and the history are bounded boxes that scroll both ways as runs accumulate */
+#l10-score { overflow: hidden; } #l10-score .scr { flex: 1; min-height: 0; overflow: auto; border-radius: 18px; }
+#l10-score .rp3 { width: max-content; min-width: 100%; } #l10-score .rp3 > .rh { position: sticky; left: 0; z-index: 1; background: #f5f3ef; } #l10-score .rp3 > .cnr { position: sticky; left: 0; z-index: 1; }
+.hgrid { display: flex; flex-wrap: wrap; gap: 10px; align-items: flex-start; }
+.hc svg { max-width: none; }
