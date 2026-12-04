@@ -455,3 +455,4 @@ body[data-mode="memory"] #l10-status { left: 16px; max-width: calc(100% - 32px);
 #l10-score .rp3 { width: max-content; min-width: 100%; } #l10-score .rp3 > .rh { position: sticky; left: 0; z-index: 1; background: #f5f3ef; } #l10-score .rp3 > .cnr { position: sticky; left: 0; z-index: 1; }
 .hgrid { display: flex; flex-wrap: wrap; gap: 10px; align-items: flex-start; }
 .hc svg { max-width: none; }
+#l10-status .rb { box-sizing: border-box; flex: none; width: 28px; min-width: 28px; max-width: 28px; height: 28px; min-height: 28px; aspect-ratio: 1; padding: 0; line-height: 1; border-radius: 50%; }

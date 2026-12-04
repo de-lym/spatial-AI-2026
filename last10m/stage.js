@@ -184,6 +184,25 @@ export function createStage({ scene, couriers, obstacles = () => [] }) {
   }
   // the replay camera glides: its centre eases toward what it follows (so a change of phase never makes the picture jump), and a building
   // that stands between the camera and the drone (or the pad it works on) is cut away for that frame, so the drone is never hidden
+  // x-ray: a building that stands in front of the drone is cut away for the frame, but it does not vanish: its volumes are redrawn on top as a
+  // pale cyan film with fine edge lines (like an X-ray plate), and the film fades out again once the drone has passed
+  const ghosts = new Map();
+  function ghostOf(g) {
+    let h = ghosts.get(g); if (h) return h;
+    g.updateWorldMatrix(true, true); h = { a: 0, objs: [], fill: new THREE.MeshBasicMaterial({ color: 0x9fd3ea, transparent: true, opacity: 0, depthTest: false, depthWrite: false, side: THREE.DoubleSide }), line: new THREE.LineBasicMaterial({ color: 0x2f7fa8, transparent: true, opacity: 0, depthTest: false, depthWrite: false }) };
+    g.traverse((m) => {
+      if (!m.isMesh || !m.userData.solid) return;
+      const f = new THREE.Mesh(m.geometry, h.fill), e = new THREE.LineSegments(new THREE.EdgesGeometry(m.geometry, 25), h.line);
+      for (const o of [f, e]) { o.matrixAutoUpdate = false; o.matrix.copy(m.matrixWorld); o.layers.set(1); o.visible = false; o.frustumCulled = false; root.add(o); h.objs.push(o); }
+      f.renderOrder = 50; e.renderOrder = 51;
+    });
+    ghosts.set(g, h); return h;
+  }
+  function xray(cut, dt) {
+    for (const g of cut) ghostOf(g).a = 1;
+    for (const [g, h] of ghosts) { if (!cut.includes(g)) h.a = Math.max(0, h.a - dt * 2.5); h.fill.opacity = 0.17 * h.a; h.line.opacity = 0.85 * h.a; for (const o of h.objs) o.visible = h.a > 0.01; }
+    return () => { for (const h of ghosts.values()) for (const o of h.objs) o.visible = false; };   // never drawn by the main view
+  }
   let camFocus = null, camKey = '', camAt = 0;
   const resetFocus = () => { camFocus = null; };
   function cutAway(points, dir) {
@@ -197,18 +216,18 @@ export function createStage({ scene, couriers, obstacles = () => [] }) {
         if (hit) break; } if (hit) break; }
       if (hit) { o.group.visible = false; hidden.push(o.group); }
     }
-    return () => hidden.forEach((g) => { g.visible = true; });
+    return { restore: () => hidden.forEach((g) => { g.visible = true; }), hidden };
   }
   function renderBig(world, d, ctx2d, ix = 0, halfH = 8) {
     const W = ctx2d.canvas.width, H = ctx2d.canvas.height; bigView ??= makeView(W, H);
     if (bigView.w !== W || bigView.h !== H) { bigView.renderer.setSize(W, H, false); bigView.w = W; bigView.h = H; }
-    const tg = focusOf(world, d), dir = DIRS[ix % 4], now = performance.now() / 1000, key = `${world.state.seed ?? ''}:${d.id}`;
+    const tg = focusOf(world, d), dir = DIRS[ix % 4], now = performance.now() / 1000, dts = Math.min(0.25, now - camAt), key = `${world.state.seed ?? ''}:${d.id}`;
     if (!camFocus || key !== camKey || Math.hypot(tg.x - camFocus.x, tg.y - camFocus.y, tg.z - camFocus.z) > 12) { camFocus = { ...tg }; camKey = key; }
     else { const k = 1 - Math.exp(-Math.min(0.25, now - camAt) * 5); camFocus.x += (tg.x - camFocus.x) * k; camFocus.y += (tg.y - camFocus.y) * k; camFocus.z += (tg.z - camFocus.z) * k; }
     camAt = now;
     faceFigures(dir); aim(bigView.cam, camFocus, halfH, W / H, dir);   // the view angle changes only when the user asks for it
     const pts = [{ x: d.x, y: d.y, z: d.z }]; if (d.order && d.target && ['locate', 'confirm', 'descend', 'scan', 'verify', 'wait', 'lower', 'reel', 'release', 'reelup', 'shift', 'climb'].includes(d.phase)) pts.push({ x: d.target.x, y: SLAB + (d.target.y ?? 0) + 0.5, z: d.target.z });
-    const uncut = cutAway(pts, dir), restore = hideMain(); bigView.ink.render(scene, bigView.cam); restore(); uncut(); ctx2d.drawImage(bigView.canvas, 0, 0, W, H); return bigView.cam;
+    const cut = cutAway(pts, dir), hideGhost = xray(cut.hidden, dts), restore = hideMain(); bigView.ink.render(scene, bigView.cam); restore(); hideGhost(); cut.restore(); ctx2d.drawImage(bigView.canvas, 0, 0, W, H); return bigView.cam;
   }
   const setMainOnly = (list) => { mainOnly = list.filter(Boolean); };
   const projectWith = (cam, p, w, h) => { const v = new THREE.Vector3(p.x, p.y ?? SLAB, p.z).project(cam); return { x: (v.x + 1) / 2 * w, y: (1 - v.y) / 2 * h, front: v.z < 1 }; };

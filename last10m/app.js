@@ -3,7 +3,7 @@
 // points, and every event is handled by a rule — nobody sits at a console. Each run is one 10-minute shift; the report puts the last
 // three runs side by side. Views: Map (plan left, run + fleet right) · Memory (a run on the plan, with a zoomed replay).
 import { createWorld, TITLE, TIER, EVENT_TYPES } from './world.js?v=17';
-import { createStage } from './stage.js?v=24';
+import { createStage } from './stage.js?v=25';
 import { buildLots, generateInfra, approxObstacles, PRESETS, LEVELS, floorsOfPeak, FLEET_MAX, SCALE_M, LOT_HALF } from './plan.js?v=36';
 
 const $ = (id) => document.getElementById(id);
@@ -485,7 +485,7 @@ function renderScore() {
   el.innerHTML = `${tabsHTML()}<div class="sc-head"><div><h2>Report</h2></div><button type="button" class="pill" data-sc="close">Close</button></div>
     <div class="scr"><div class="rp3" style="grid-template-columns:130px repeat(${rs.length}, minmax(230px, 1fr))">
       <div class="cnr"></div>${rs.map((r) => `<div class="ch">Run ${r.n} · ${esc(r.label)}<span class="sub" style="display:block;font-weight:400">${r.plan.centres.length} centre${r.plan.centres.length > 1 ? 's' : ''} · ${r.plan.drones} drones · ${r.plan.memory}</span>${r.sameAs ? `<span class="same">same plan as run ${r.sameAs} · ${r.plan.memory === 'fresh' ? 'fresh memory: a repeat' : `memory from run ${r.sameAs}`}</span>` : ''}</div>`).join('')}
-      <div class="rh">The city</div>${cell((c, r) => `<div class="cityrow"><svg class="thumb" viewBox="-62 -62 124 124">${lotsSVG(r.built.lots)}${infraSVG(r.built.infra)}${clustersSVG(r.world.state, { r: 2.6 })}</svg><div class="evn"><span class="big">${c.eventsTotal}</span><span class="sub">events</span><span class="sub">${c.conflicts} conflicts</span></div></div>`)}
+      <div class="rh">The city</div>${cell((c, r, i) => `<div class="cityrow"><svg class="thumb" viewBox="-62 -62 124 124">${lotsSVG(r.built.lots)}${infraSVG(r.built.infra)}${clustersSVG(r.world.state, { r: 2.6 })}</svg><div class="evn"><span class="big">${c.eventsTotal}${arrow(c.eventsTotal, P(i)?.eventsTotal, -1)}</span><span class="sub">events</span><span class="sub">${c.conflicts} conflicts</span></div></div>`)}
       <div class="rh">Homes · orders</div>${cell((c, r, i) => big(c.households, '', `${c.received} orders in ${SHIFT_MIN} min`, P(i)?.households, 1))}
       <div class="rh">In residents' hands</div>${cell((c, r, i) => big(c.handedPct, '%', `${c.handedN} of ${c.received} · ${c.backlog} still waiting for a drone`, P(i)?.handedPct, 1))}
       <div class="rh">Order → hands</div>${cell((c, r, i) => big(c.toHandMin, ' min', `flight ${fmtN(c.flightMin, ' min')}`, P(i)?.toHandMin, -1))}
