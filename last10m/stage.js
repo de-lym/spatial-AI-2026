@@ -212,6 +212,7 @@ export function createStage({ scene, couriers, obstacles = () => [] }) {
     return () => { g.visible = false; };   // the main view never draws it
   }
   let camFocus = null, camKey = '', camAt = 0;
+  const resetFocus = () => { camFocus = null; };
   function renderBig(world, d, ctx2d, ix = 0, halfH = 8) {
     const W = ctx2d.canvas.width, H = ctx2d.canvas.height; bigView ??= makeView(W, H);
     if (bigView.w !== W || bigView.h !== H) { bigView.renderer.setSize(W, H, false); bigView.w = W; bigView.h = H; }
