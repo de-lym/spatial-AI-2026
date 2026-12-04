@@ -20,6 +20,7 @@ const INK = '#141414', MUTED = '#6E6C69', LIGHT = '#D9D5CD';
 const KIND_FILL = { house: '#E9E7E1', mid: '#A9A7A1', tower: '#4A4946', park: '#D8D6CF', pond: '#D8D6CF', hub: '#141414', civic: '#DEDCD6', care: '#DEDCD6' };
 const SPEEDS = [1, 4, 8, 16];
 const SHIFT_MIN = 10;
+const MEMORY_RUNS = 24;   // runs kept for the report, the history and Memory (every run of the visit, up to this many)
 
 const city = window.__sim;
 if (!city) throw new Error('Last 10m: the city (main.js) did not start.');
@@ -287,7 +288,7 @@ function finishInstantly() {
 }
 function completeRun() {
   run.card = run.world.scorecard(); run.done = true; running = false; store.set('l10.v3.memory', memory);
-  runs.push(run); memIx = repIx = runs.length - 1;   // every run stays until the page is closed or refreshed
+  runs.push(run); while (runs.length > MEMORY_RUNS) runs.shift(); memIx = repIx = runs.length - 1;   // every run stays until the page is closed or refreshed
   scoreOpen = true; renderScore(); renderPlan(); renderBoard(); renderStatus();
   toast(`Run ${run.n} done: here is the report.`);
 }
@@ -343,8 +344,9 @@ function renderMemory() {
   statusSig = ''; renderStatus();
   const r = runs[memIx], S = r.world.state, b = r.built;
   const counts = Object.fromEntries(EVENT_TYPES.map((t) => [t, S.events.filter((e) => e.type === t).length]));
-  el.innerHTML = `<div class="p-head"><div><h2>Memory</h2></div>
-      <span class="seg" role="group" aria-label="Run">${runs.map((q, i) => `<button type="button" data-mrun="${i}" aria-pressed="${i === memIx}">Run ${q.n} · ${esc(q.label)}</button>`).join('')}</span><button type="button" class="pill" data-mrep="1">Report</button></div>
+  el.innerHTML = `<div class="p-head"><div><h2>Memory</h2></div><span class="grow"></span>
+      <button type="button" class="pill" data-mrep="1">Report</button><button type="button" class="black" data-reuse="${memIx}" title="Load this run's plan and fleet into the plan card, to change it and run again">Start from this run</button></div>
+    <div class="m-runs" role="group" aria-label="Every run of this session">${runs.map((q, i) => `<button type="button" data-mrun="${i}" aria-pressed="${i === memIx}"><b>Run ${q.n}</b> · ${esc(q.label)} · ${q.plan.drones} drones<span>${q.card.handedPct}% in hands</span></button>`).join('')}</div>
     <svg class="plan-svg" id="l10-memsvg" viewBox="-62 -62 124 124" role="img" aria-label="Run ${r.n} on the plan: drop points, routes and events">${lotsSVG(b.lots)}${tracksSVG(S)}${infraSVG(b.infra, { click: true })}${clustersSVG(S, { click: true })}
       ${S.drones.map((d) => `<g class="clk" data-drone="${d.id}"><circle cx="${d.x.toFixed(1)}" cy="${d.z.toFixed(1)}" r="1.5" fill="#fff" stroke="${INK}" stroke-width=".5"/><text x="${d.x.toFixed(1)}" y="${(d.z - 2).toFixed(1)}" text-anchor="middle" font-size="2" fill="${INK}">${d.id.slice(2)}</text></g>`).join('')}</svg>
     <div class="m-events">${EVENT_TYPES.filter((t) => counts[t]).map((t) => `<button type="button" data-ftype="${t}" aria-pressed="${memFocus.has(t)}">${evIcon(t, 22)}${esc(TITLE[t])} ×${counts[t]}</button>`).join('') || '<span class="small" style="border:0">No events in this run.</span>'}</div>`;
@@ -352,6 +354,12 @@ function renderMemory() {
   svg.querySelectorAll('[data-ev]').forEach((g) => g.classList.toggle('hot', memFocus.has(g.dataset.type)));
 }
 $('l10-memory').addEventListener('click', (e) => {
+  const ru = e.target.closest('[data-reuse]');
+  if (ru) {
+    if (run && !run.done) { toast('Stop the current run first.'); return; }
+    const r = runs[+ru.dataset.reuse]; if (!r) return;
+    plan = { ...plan, ...clonePlan(r.plan) }; selC = 0; setMode('map'); planChanged(); toast(`Plan of run ${r.n} loaded: change it and press play.`); return;
+  }
   const mr = e.target.closest('[data-mrun]'); if (mr) { memIx = repIx = +mr.dataset.mrun; replay = null; memFocus.clear(); renderMemory(); clearReplayView(); autoReplay(); statusSig = ''; renderStatus(); return; }
   if (e.target.closest('[data-mrep]')) { repIx = memIx; scoreOpen = true; renderScore(); statusSig = ''; renderStatus(); return; }
   const ft = e.target.closest('[data-ftype]'); if (ft) { const t = ft.dataset.ftype; memFocus.has(t) ? memFocus.delete(t) : memFocus.add(t); renderMemory(); return; }

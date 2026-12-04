@@ -441,3 +441,11 @@ body[data-mode="memory"] #l10-status { left: 16px; max-width: calc(100% - 32px);
 .hc .hp { cursor: pointer; }
 .hsets { display: flex; flex-wrap: wrap; gap: 6px; } .hs { font-size: 11.5px; border: 1.5px solid var(--line); border-radius: 999px; padding: 3px 10px 3px 4px; background: #fff; display: inline-flex; gap: 6px; align-items: center; cursor: pointer; } .hs b { background: var(--ink); color: #fff; border-radius: 50%; width: 18px; height: 18px; display: inline-flex; align-items: center; justify-content: center; font-size: 10px; } .hs.on { border-color: var(--ink); font-weight: 600; }
 #l10-memory .p-head { align-items: center; } #l10-memory .p-head h2 { margin: 0; }
+/* v3.1f: Memory lists every run of the session; any run can seed the next plan */
+#l10-memory .m-runs { display: flex; flex-wrap: wrap; gap: 6px; max-height: 92px; overflow-y: auto; }
+#l10-memory .m-runs button { display: inline-flex; align-items: baseline; gap: 6px; border: 1px solid var(--line); background: #fff; border-radius: 999px; padding: 4px 11px; font-size: 12px; cursor: pointer; white-space: nowrap; }
+#l10-memory .m-runs button span { color: var(--muted); font-size: 11px; }
+#l10-memory .m-runs button[aria-pressed="true"] { background: var(--ink); color: #fff; border-color: var(--ink); } #l10-memory .m-runs button[aria-pressed="true"] span { color: #D9D5CD; }
+#l10-memory .p-head .black { flex: none; min-height: 36px; padding: 0 16px; border-radius: 999px; border: 0; background: var(--ink); color: #fff; font-weight: 600; cursor: pointer; }
+#l10-memory .p-head .grow { flex: 1; } #l10-memory .p-head .pill { flex: none; }
+#l10-memory .m-runs { padding: 2px 2px 4px; }

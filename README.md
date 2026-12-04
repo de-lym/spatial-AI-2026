@@ -47,7 +47,7 @@ and confetti that follows the parade balloon (blinds the sensor → abort). Ther
 | View | What it shows |
 |---|---|
 | **Map** | The 3D city between the plan (left) and the run (right): the cards are numbered ① plan · ② fleet · ③ run; a big **play / pause** button runs one 10-minute shift of the planned city at 1× / 4× / 8× / 16×, or **Skip to results**. The plan is locked while a run plays. A log of what the drones did. |
-| **Memory** | Left: a finished run on the plan (the last three are kept), with drop points, where the drones flew and every event as an icon × count. Right: click an event, a drop point or a drone to **replay** it zoomed in (play / pause, and click or drag the timeline to jump). Memory opens already playing the run's first two-drone conflict; clicking an event type below the plan highlights those events and greys out the rest (the world is deterministic, so a replay re-simulates the exact moment). |
+| **Memory** | Left: any finished run of the session on the plan (all runs are kept, each button shows its result; **Start from this run** loads its plan back into the plan card to change it and run again), with drop points, where the drones flew and every event as an icon × count. Right: click an event, a drop point or a drone to **replay** it zoomed in (play / pause, and click or drag the timeline to jump). Memory opens already playing the run's first two-drone conflict; clicking an event type below the plan highlights those events and greys out the rest (the world is deterministic, so a replay re-simulates the exact moment). |
 
 ## Report
 
