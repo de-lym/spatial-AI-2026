@@ -480,3 +480,45 @@ body[data-mode="memory"] #l10-status { left: 16px; max-width: calc(100% - 32px);
 .rec-st { display: flex; gap: 12px; } .rec-st > div { display: flex; flex-direction: column; min-width: 0; } .rec-st b { font-size: 19px; line-height: 1.1; } .rec-st span { font-size: 10px; color: var(--muted); }
 .hc.rec .rec-d { font-size: 11px; color: var(--ink); line-height: 1.3; } .rec-f { font-size: 10px; color: var(--muted); border-top: 1px solid rgba(20,20,20,.12); padding-top: 3px; }
 .hc.rec { padding: 5px 12px; gap: 2px; justify-content: flex-start; } .hc.rec .rec-d { font-size: 10.5px; line-height: 1.25; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; } .rec-st b { font-size: 17px; } .rec-f { margin-top: auto; }
+
+/* ---- guided tour (last10m/tour.js): card, spotlight frame, label pill, margin note — paper / ink / red ---- */
+#l10-tour { position: absolute; top: 16px; right: 16px; height: 36px; border-radius: 18px; padding: 0 18px; font-size: 13px; font-weight: 500; }
+#l10-tour:hover { background: var(--ink); color: #fff; }
+#l10 .l10tour { position: fixed; inset: 0; z-index: 60; pointer-events: auto; }
+#l10 .l10tour[hidden] { display: none; }
+.l10tour .tour-block { position: absolute; inset: 0; background: transparent; }
+.l10tour.dim .tour-block { background: rgba(20,20,20,.46); backdrop-filter: blur(2px); }
+.l10tour .tour-frame { position: absolute; border: 2px solid var(--red); border-radius: 22px; box-shadow: 0 0 0 9999px rgba(20,20,20,.42); pointer-events: none; transition: all .35s cubic-bezier(.3,.7,.2,1); }
+.l10tour .tour-frame[hidden], .l10tour .tour-pill[hidden], .l10tour .tour-tail[hidden], .l10tour [hidden] { display: none; }
+.l10tour .tour-frame b { position: absolute; width: 9px; height: 9px; background: #fff; border: 1.5px solid var(--red); border-radius: 2px; }
+.l10tour .tour-frame b:nth-child(1) { left: -5px; top: -5px; } .l10tour .tour-frame b:nth-child(2) { right: -5px; top: -5px; }
+.l10tour .tour-frame b:nth-child(3) { left: -5px; bottom: -5px; } .l10tour .tour-frame b:nth-child(4) { right: -5px; bottom: -5px; }
+.l10tour .tour-frame b:nth-child(5) { left: calc(50% - 5px); top: -5px; } .l10tour .tour-frame b:nth-child(6) { left: calc(50% - 5px); bottom: -5px; }
+.l10tour .tour-frame b:nth-child(7) { left: -5px; top: calc(50% - 5px); } .l10tour .tour-frame b:nth-child(8) { right: -5px; top: calc(50% - 5px); }
+.l10tour .tour-pill { position: absolute; display: inline-flex; align-items: center; gap: 6px; padding: 6px 14px 6px 10px; border-radius: 999px; background: #fff; border: 1.5px solid var(--ink); box-shadow: 3px 3px 0 rgba(20,20,20,.85); color: var(--ink); font-weight: 600; font-size: 13px; white-space: nowrap; transition: all .35s cubic-bezier(.3,.7,.2,1); }
+.l10tour .tour-pill svg:first-child { color: var(--red); }
+.l10tour .tour-pill .tcursor { position: absolute; right: -14px; bottom: -16px; }
+.l10tour .tour-card { position: absolute; width: 330px; background: #f6f5f3; border: 1.5px solid var(--ink); box-shadow: 4px 4px 0 rgba(20,20,20,.85); border-radius: 22px; padding: 14px 16px; transition: left .35s cubic-bezier(.3,.7,.2,1), top .35s cubic-bezier(.3,.7,.2,1); }
+.l10tour .tour-card.welcome { width: 360px; }
+.l10tour .tour-card header { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 10px; }
+.l10tour .tour-card h2 { font-size: 16px; font-weight: 600; }
+.l10tour .tour-x { width: 28px; height: 28px; padding: 0; border: 0; background: transparent; font-size: 20px; line-height: 1; }
+.l10tour .tour-prev { position: relative; background: #fff; border: 1px solid var(--line); border-radius: 14px; padding: 0 0 14px; margin-bottom: 12px; overflow: hidden; }
+.l10tour .tour-prev::before { content: ""; display: block; height: 26px; background: rgba(217,58,38,.12); border-bottom: 2px solid var(--red); }
+.l10tour .tour-chips { display: flex; flex-wrap: wrap; gap: 6px; padding: 12px 12px 4px; }
+.l10tour .tour-chips span { position: relative; font-size: 12px; padding: 3px 11px; border-radius: 999px; background: rgba(20,20,20,.06); }
+.l10tour .tour-chips span.hit { background: rgba(217,58,38,.14); box-shadow: inset 0 0 0 1.5px var(--red); font-weight: 600; }
+.l10tour .tour-chips .tcursor { position: absolute; right: -9px; bottom: -14px; }
+.l10tour .tour-note { position: absolute; right: 12px; bottom: 6px; font: 600 15px/1 "Bradley Hand", "Segoe Print", "Comic Sans MS", cursive; color: var(--red); transform: rotate(-4deg); }
+.l10tour .tour-text { font-size: 13px; color: #2b2b2b; margin: 0 0 12px; }
+.l10tour .tour-never { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--muted); margin-bottom: 12px; }
+.l10tour .tour-card footer { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.l10tour .tour-dots { display: flex; gap: 3px; flex-wrap: wrap; max-width: 96px; }
+.l10tour .tour-dots i { width: 6px; height: 6px; border-radius: 50%; background: rgba(20,20,20,.18); } .l10tour .tour-dots i.on { background: var(--red); }
+.l10tour .tour-actions { display: flex; gap: 6px; margin-left: auto; }
+.l10tour .tour-actions button { min-height: 32px; border-radius: 999px; padding: 4px 14px; background: #fff; border: 1px solid var(--line); white-space: nowrap; }
+.l10tour .tour-actions button:hover { border-color: var(--ink); }
+.l10tour .tour-actions .tour-next { background: var(--ink); border-color: var(--ink); color: #fff; font-weight: 600; }
+.l10tour .tour-tail { position: absolute; width: 16px; height: 16px; background: #f6f5f3; transform: rotate(45deg); border: 1.5px solid var(--ink); }
+.l10tour .tour-tail[data-side=right] { left: -9px; border-right: 0; border-top: 0; } .l10tour .tour-tail[data-side=left] { right: -9px; border-left: 0; border-bottom: 0; }
+.l10tour .tour-tail[data-side=bottom] { top: -9px; border-bottom: 0; border-right: 0; } .l10tour .tour-tail[data-side=top] { bottom: -9px; border-top: 0; border-left: 0; }

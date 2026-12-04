@@ -4,6 +4,7 @@
 // three runs side by side. Views: Map (plan left, run + fleet right) · Memory (a run on the plan, with a zoomed replay).
 import { createWorld, TITLE, TIER, EVENT_TYPES } from './world.js?v=17';
 import { createStage } from './stage.js?v=32';
+import { installTour } from './tour.js?v=1';
 import { buildLots, generateInfra, approxObstacles, PRESETS, LEVELS, floorsOfPeak, FLEET_MAX, SCALE_M, LOT_HALF } from './plan.js?v=36';
 
 const $ = (id) => document.getElementById(id);
@@ -574,4 +575,8 @@ function frame(dt) {
 window.__l10 = { drawMain: true, frame, get world() { return world; }, get run() { return run; }, get runs() { return runs; }, get plan() { return plan; }, setMode, get mode() { return mode; },
   startRun, finishInstantly, fitCity, setPlan: (p) => { plan = { ...plan, ...clonePlan(p) }; planChanged(); }, openScore: () => { scoreOpen = true; renderScore(); },
   advance: (sec) => { for (let t = 0; t < sec && world && !world.state.done; t += 0.1) world.step(0.1); if (world?.state.done && run && !run.done) completeRun(); }, get replay() { return replay; }, startReplay, setSpeed: (i) => { speedIx = i; } };
+// guided tour: opt-in on the first visit, reopened any time from the Tour button
+const tour = installTour({ prepare() { if (scoreOpen) { scoreOpen = false; renderScore(); } if (mode !== 'map') setMode('map'); } });
+$('l10-tour').addEventListener('click', () => tour.start());
 setMode('map');
+tour.maybeAutoStart();
