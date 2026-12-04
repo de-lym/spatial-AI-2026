@@ -184,40 +184,34 @@ export function createStage({ scene, couriers, obstacles = () => [] }) {
   }
   // the replay camera glides: its centre eases toward what it follows (so a change of phase never makes the picture jump), and a building
   // that stands between the camera and the drone (or the pad it works on) is cut away for that frame, so the drone is never hidden
-  // x-ray: a building that stands in front of the drone is cut away for the frame, but it does not vanish: its volumes are redrawn on top as a
-  // pale cyan film with fine edge lines (like an X-ray plate), and the film fades out again once the drone has passed
-  const ghosts = new Map();
-  function ghostOf(g) {
-    let h = ghosts.get(g); if (h) return h;
-    g.updateWorldMatrix(true, true); h = { a: 0, objs: [], fill: new THREE.MeshBasicMaterial({ color: 0x9fd3ea, transparent: true, opacity: 0, depthTest: false, depthWrite: false, side: THREE.DoubleSide }), line: new THREE.LineBasicMaterial({ color: 0x2f7fa8, transparent: true, opacity: 0, depthTest: false, depthWrite: false }) };
-    g.traverse((m) => {
-      if (!m.isMesh || !m.userData.solid) return;
-      const f = new THREE.Mesh(m.geometry, h.fill), e = new THREE.LineSegments(new THREE.EdgesGeometry(m.geometry, 25), h.line);
-      for (const o of [f, e]) { o.matrixAutoUpdate = false; o.matrix.copy(m.matrixWorld); o.layers.set(1); o.visible = false; o.frustumCulled = false; root.add(o); h.objs.push(o); }
-      f.renderOrder = 50; e.renderOrder = 51;
-    });
-    ghosts.set(g, h); return h;
+  // x-ray: buildings stay whole (their windows and awnings are merged street decor, so a building cannot be cut away cleanly). When a building
+  // stands between the camera and the drone, a pale-cyan "X-ray plate" copy of the drone (fill + edge lines) is drawn on top of it, and fades
+  // out again once the drone is clear.
+  const ghostMat = { fill: new THREE.MeshBasicMaterial({ color: 0x8fd3f0, transparent: true, opacity: 0, depthTest: false, depthWrite: false, side: THREE.DoubleSide }), line: new THREE.LineBasicMaterial({ color: 0x1f7aa8, transparent: true, opacity: 0, depthTest: false, depthWrite: false }) };
+  let ghost = null, ghostFor = -1, ghostA = 0;
+  function ghostOf(i) {
+    if (ghostFor === i && ghost) return ghost;
+    if (ghost) root.remove(ghost);
+    ghost = new THREE.Group(); ghost.matrixAutoUpdate = false; ghost.frustumCulled = false; ghostFor = i;
+    const c = drones[i].g.clone(true); c.position.set(0, 0, 0); c.rotation.set(0, 0, 0); c.scale.set(1, 1, 1); ghost.add(c);
+    const meshes = []; c.traverse((o) => { o.layers.set(1); o.frustumCulled = false; if (o.isSprite) o.visible = false; if (o.isMesh) meshes.push(o); });
+    for (const m of meshes) { m.material = ghostMat.fill; m.renderOrder = 60; const e = new THREE.LineSegments(new THREE.EdgesGeometry(m.geometry, 30), ghostMat.line); e.layers.set(1); e.renderOrder = 61; e.frustumCulled = false; m.add(e); }
+    ghost.visible = false; root.add(ghost); return ghost;
   }
-  function xray(cut, dt) {
-    for (const g of cut) ghostOf(g).a = 1;
-    for (const [g, h] of ghosts) { if (!cut.includes(g)) h.a = Math.max(0, h.a - dt * 2.5); h.fill.opacity = 0.17 * h.a; h.line.opacity = 0.85 * h.a; for (const o of h.objs) o.visible = h.a > 0.01; }
-    return () => { for (const h of ghosts.values()) for (const o of h.objs) o.visible = false; };   // never drawn by the main view
+  /** is something taller than the drone between it and the camera? */
+  function occluded(p, dir) {
+    for (const o of obstacles()) for (let s = 0.4; s < 80; s += 0.4) { const x = p.x + dir.x * s, y = p.y + dir.y * s, z = p.z + dir.z * s; if (x > o.x0 && x < o.x1 && z > o.z0 && z < o.z1 && y < SLAB + o.h - 0.05) return true; }
+    return false;
+  }
+  function xray(d, dir, dt) {
+    const hit = !!drones && !!drones[d.idx] && !!d.order && d.phase !== 'idle' && occluded({ x: d.x, y: d.y, z: d.z }, dir);
+    ghostA = hit ? 1 : Math.max(0, ghostA - dt * 3);
+    if (!drones?.[d.idx]) return () => {};
+    const g = ghostOf(d.idx); g.matrix.copy(drones[d.idx].g.matrixWorld); g.matrixWorldNeedsUpdate = true; g.visible = ghostA > 0.01;
+    ghostMat.fill.opacity = 0.32 * ghostA; ghostMat.line.opacity = 0.95 * ghostA;
+    return () => { g.visible = false; };   // the main view never draws it
   }
   let camFocus = null, camKey = '', camAt = 0;
-  const resetFocus = () => { camFocus = null; };
-  function cutAway(points, dir) {
-    const hidden = [], rx = dir.z, rz = -dir.x, rl = Math.hypot(rx, rz) || 1, obs = obstacles();
-    for (const o of obs) {
-      if (!o.group || !o.group.visible) continue;
-      let hit = false;
-      for (const p of points) { for (const side of [0, -0.7, 0.7]) {
-        const px = p.x + rx / rl * side, pz = p.z + rz / rl * side;
-        for (let s = 0.4; s < 80 && !hit; s += 0.4) { const x = px + dir.x * s, y = p.y + dir.y * s, z = pz + dir.z * s; if (x > o.x0 && x < o.x1 && z > o.z0 && z < o.z1 && y < SLAB + o.h - 0.05) hit = true; }
-        if (hit) break; } if (hit) break; }
-      if (hit) { o.group.visible = false; hidden.push(o.group); }
-    }
-    return { restore: () => hidden.forEach((g) => { g.visible = true; }), hidden };
-  }
   function renderBig(world, d, ctx2d, ix = 0, halfH = 8) {
     const W = ctx2d.canvas.width, H = ctx2d.canvas.height; bigView ??= makeView(W, H);
     if (bigView.w !== W || bigView.h !== H) { bigView.renderer.setSize(W, H, false); bigView.w = W; bigView.h = H; }
@@ -226,8 +220,7 @@ export function createStage({ scene, couriers, obstacles = () => [] }) {
     else { const k = 1 - Math.exp(-Math.min(0.25, now - camAt) * 5); camFocus.x += (tg.x - camFocus.x) * k; camFocus.y += (tg.y - camFocus.y) * k; camFocus.z += (tg.z - camFocus.z) * k; }
     camAt = now;
     faceFigures(dir); aim(bigView.cam, camFocus, halfH, W / H, dir);   // the view angle changes only when the user asks for it
-    const pts = [{ x: d.x, y: d.y, z: d.z }]; if (d.order && d.target && ['locate', 'confirm', 'descend', 'scan', 'verify', 'wait', 'lower', 'reel', 'release', 'reelup', 'shift', 'climb'].includes(d.phase)) pts.push({ x: d.target.x, y: SLAB + (d.target.y ?? 0) + 0.5, z: d.target.z });
-    const cut = cutAway(pts, dir), hideGhost = xray(cut.hidden, dts), restore = hideMain(); bigView.ink.render(scene, bigView.cam); restore(); hideGhost(); cut.restore(); ctx2d.drawImage(bigView.canvas, 0, 0, W, H); return bigView.cam;
+    const hideGhost = xray(d, dir, dts), restore = hideMain(); bigView.ink.render(scene, bigView.cam); restore(); hideGhost(); ctx2d.drawImage(bigView.canvas, 0, 0, W, H); return bigView.cam;
   }
   const setMainOnly = (list) => { mainOnly = list.filter(Boolean); };
   const projectWith = (cam, p, w, h) => { const v = new THREE.Vector3(p.x, p.y ?? SLAB, p.z).project(cam); return { x: (v.x + 1) / 2 * w, y: (1 - v.y) / 2 * h, front: v.z < 1 }; };
