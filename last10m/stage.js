@@ -187,7 +187,7 @@ export function createStage({ scene, couriers, obstacles = () => [] }) {
   // x-ray: buildings stay whole (their windows and awnings are merged street decor, so a building cannot be cut away cleanly). When a building
   // stands between the camera and the drone, a pale-cyan "X-ray plate" copy of the drone (fill + edge lines) is drawn on top of it, and fades
   // out again once the drone is clear.
-  const ghostMat = { fill: new THREE.MeshBasicMaterial({ color: 0x8fd3f0, transparent: true, opacity: 0, depthTest: false, depthWrite: false, side: THREE.DoubleSide }), line: new THREE.LineBasicMaterial({ color: 0x1f7aa8, transparent: true, opacity: 0, depthTest: false, depthWrite: false }) };
+  const ghostMat = { fill: new THREE.MeshBasicMaterial({ color: 0x6cc4ee, transparent: true, opacity: 0, depthTest: false, depthWrite: false, side: THREE.DoubleSide }), line: new THREE.LineBasicMaterial({ color: 0x1f7aa8, transparent: true, opacity: 0, depthTest: false, depthWrite: false }) };
   let ghost = null, ghostFor = -1, ghostA = 0;
   function ghostOf(i) {
     if (ghostFor === i && ghost) return ghost;
@@ -208,7 +208,7 @@ export function createStage({ scene, couriers, obstacles = () => [] }) {
     ghostA = hit ? 1 : Math.max(0, ghostA - dt * 3);
     if (!drones?.[d.idx]) return () => {};
     const g = ghostOf(d.idx); g.matrix.copy(drones[d.idx].g.matrixWorld); g.matrixWorldNeedsUpdate = true; g.visible = ghostA > 0.01;
-    ghostMat.fill.opacity = 0.32 * ghostA; ghostMat.line.opacity = 0.95 * ghostA;
+    ghostMat.fill.opacity = 0.5 * ghostA; ghostMat.line.opacity = 0.95 * ghostA;
     return () => { g.visible = false; };   // the main view never draws it
   }
   let camFocus = null, camKey = '', camAt = 0;
