@@ -136,5 +136,5 @@ export function createInkPass(renderer, { cell = 2.0, edge = 1 } = {}) {
     camera.layers.mask = mask;
     scene.background = bg; renderer.autoClear = auto;
   }
-  return { render, setZones(rects, on) { rects.forEach((r, i) => mat.uniforms.uZones.value[i].set(r.x0, r.z0, r.x1, r.z1)); mat.uniforms.uZoneOn.value = on ? 1 : 0; }, setBackdrop({ y, scale }) { mat.uniforms.uPatY.value = y; mat.uniforms.uPatScale.value = scale; } };
+  return { render, depthTexture: target.depthTexture, setZones(rects, on) { rects.forEach((r, i) => mat.uniforms.uZones.value[i].set(r.x0, r.z0, r.x1, r.z1)); mat.uniforms.uZoneOn.value = on ? 1 : 0; }, setBackdrop({ y, scale }) { mat.uniforms.uPatY.value = y; mat.uniforms.uPatScale.value = scale; } };
 }

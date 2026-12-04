@@ -1,7 +1,7 @@
 // Last 10m v2 — 3D side: puts the shared world's actors (nine drones, pedestrians, dogs, pigeons, parked cars, confetti clouds,
 // no-fly zones, delivered parcels) into the city scene that main.js builds, and renders the drone-camera views with the same ink pass.
 import * as THREE from 'three';
-import { createInkPass } from '../ink.js?v=17';
+import { createInkPass } from '../ink.js?v=18';
 import { createPeopleKit } from '../people.js?v=11';
 import { CONST } from './sim.js';
 
@@ -187,7 +187,15 @@ export function createStage({ scene, couriers, obstacles = () => [] }) {
   // x-ray: buildings stay whole (their windows and awnings are merged street decor, so a building cannot be cut away cleanly). When a building
   // stands between the camera and the drone, a pale-cyan "X-ray plate" copy of the drone (fill + edge lines) is drawn on top of it, and fades
   // out again once the drone is clear.
-  const ghostMat = { fill: new THREE.MeshBasicMaterial({ color: 0x6cc4ee, transparent: true, opacity: 0, depthTest: false, depthWrite: false, side: THREE.DoubleSide }), line: new THREE.LineBasicMaterial({ color: 0x1f7aa8, transparent: true, opacity: 0, depthTest: false, depthWrite: false }) };
+  // Only the part of the drone that is hidden behind a building is drawn: the shader compares its own depth with the depth the ink pass stored for
+  // the real scene and discards every pixel that is not covered. Look: a dark translucent plate with fine scanlines and pale, film-white edge lines.
+  const XVERT = 'void main(){ gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.); }';
+  const XFRAG = `precision highp float; uniform sampler2D tDepth; uniform vec2 uRes; uniform vec3 uColor; uniform float uAlpha, uScan;
+    void main(){ float sd = texture2D(tDepth, gl_FragCoord.xy / uRes).x; if (gl_FragCoord.z <= sd + 0.0002) discard;
+      float a = uAlpha * (uScan > .5 ? .72 + .28 * step(.5, fract(gl_FragCoord.y / 3.)) : 1.); gl_FragColor = vec4(uColor, a); }`;
+  let ghostMat = null;
+  const xmat = (color, scan) => new THREE.ShaderMaterial({ vertexShader: XVERT, fragmentShader: XFRAG, transparent: true, depthTest: false, depthWrite: false, side: THREE.DoubleSide, uniforms: { tDepth: { value: null }, uRes: { value: new THREE.Vector2(1, 1) }, uColor: { value: new THREE.Color(color) }, uAlpha: { value: 0 }, uScan: { value: scan } } });
+  const ensureGhostMat = () => { ghostMat ??= { fill: xmat(0x0c0c0d, 1), line: xmat(0xffffff, 0) }; for (const m of Object.values(ghostMat)) { m.uniforms.tDepth.value = bigView.ink.depthTexture; m.uniforms.uRes.value.set(bigView.w, bigView.h); } };
   let ghost = null, ghostFor = -1, ghostA = 0;
   function ghostOf(i) {
     if (ghostFor === i && ghost) return ghost;
@@ -204,11 +212,12 @@ export function createStage({ scene, couriers, obstacles = () => [] }) {
     return false;
   }
   function xray(d, dir, dt) {
+    ensureGhostMat();
     const hit = !!drones && !!drones[d.idx] && !!d.order && d.phase !== 'idle' && occluded({ x: d.x, y: d.y, z: d.z }, dir);
     ghostA = hit ? 1 : Math.max(0, ghostA - dt * 3);
     if (!drones?.[d.idx]) return () => {};
     const g = ghostOf(d.idx); g.matrix.copy(drones[d.idx].g.matrixWorld); g.matrixWorldNeedsUpdate = true; g.visible = ghostA > 0.01;
-    ghostMat.fill.opacity = 0.5 * ghostA; ghostMat.line.opacity = 0.95 * ghostA;
+    ghostMat.fill.uniforms.uAlpha.value = 0.62 * ghostA; ghostMat.line.uniforms.uAlpha.value = ghostA;
     return () => { g.visible = false; };   // the main view never draws it
   }
   let camFocus = null, camKey = '', camAt = 0;
