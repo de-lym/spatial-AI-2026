@@ -2,8 +2,8 @@
 // its own density and reach, decide the whole city) and fleet operator (how many drones). Fixed rules generate shops, hubs and drop
 // points, and every event is handled by a rule — nobody sits at a console. Each run is one 10-minute shift; the report puts the last
 // three runs side by side. Views: Map (plan left, run + fleet right) · Memory (a run on the plan, with a zoomed replay).
-import { createWorld, TITLE, TIER, EVENT_TYPES } from './world.js?v=16';
-import { createStage } from './stage.js?v=23';
+import { createWorld, TITLE, TIER, EVENT_TYPES } from './world.js?v=17';
+import { createStage } from './stage.js?v=24';
 import { buildLots, generateInfra, approxObstacles, PRESETS, LEVELS, floorsOfPeak, FLEET_MAX, SCALE_M, LOT_HALF } from './plan.js?v=36';
 
 const $ = (id) => document.getElementById(id);
@@ -20,7 +20,6 @@ const INK = '#141414', MUTED = '#6E6C69', LIGHT = '#D9D5CD';
 const KIND_FILL = { house: '#E9E7E1', mid: '#A9A7A1', tower: '#4A4946', park: '#D8D6CF', pond: '#D8D6CF', hub: '#141414', civic: '#DEDCD6', care: '#DEDCD6' };
 const SPEEDS = [1, 4, 8, 16];
 const SHIFT_MIN = 10;
-const KEEP_RUNS = 3;
 
 const city = window.__sim;
 if (!city) throw new Error('Last 10m: the city (main.js) did not start.');
@@ -32,8 +31,9 @@ const memory = store.get('l10.v3.memory', {});
 let mode = 'map', selC = 0, speedIx = 2, running = false, showTrails = true, showKnow = false, scoreOpen = false;
 let built = null;                 // the city on screen: { sig, lots, data, infra }
 let run = null;                   // the run on screen: { n, plan, label, built, world, card, done }
-const runs = [];                  // the last finished runs (oldest first), for the report and Memory
+const runs = [];                  // every finished run of this visit (oldest first): the report, the history and Memory read them
 const lastOfPlan = new Map();   // plan signature → the number of the last run of that plan
+let repIx = -1, repTab = 'report';   // the run the report is about, and its tab (report | history)
 let runCount = 0, world = null, memIx = -1, replay = null, uiClock = 0, memClock = 0, logSig = '', previewTimer = 0;
 
 // ---------------- building the city: geometry (main.js) → measured obstacles → infrastructure rules ----------------
@@ -227,7 +227,7 @@ const runText = () => {
   const S = world?.state, live = run && !run.done;
   return { live, playing: live && running, frac: live && S ? Math.min(1, S.t / (SHIFT_MIN * 60)) : run?.done ? 1 : 0,
     title: run ? `Run ${run.n} · ${run.label}` : `Run ${runCount + 1} · ${planLabel(plan)}`,
-    hint: !run ? `press play to run ${planLabel(plan)} · ${SHIFT_MIN} min shift` : run.done ? 'shift over · change the plan or play again' : `${running ? 'running' : 'paused'} · ${fmtT(S?.t ?? 0)} of ${fmtT(SHIFT_MIN * 60)}` };
+    hint: !run ? `press play to run ${planLabel(plan)} · ${SHIFT_MIN} min shift` : run.done ? 'shift over · change the plan or play again' : `${running ? 'running' : 'paused'} · ${fmtT(S?.t ?? 0)} of ${fmtT(SHIFT_MIN * 60)} · ${S?.events.length ?? 0} events` };
 };
 /** the whole right column; it is rebuilt only when its controls change (never while a click may be on its way) */
 function renderBoard() {
@@ -287,7 +287,7 @@ function finishInstantly() {
 }
 function completeRun() {
   run.card = run.world.scorecard(); run.done = true; running = false; store.set('l10.v3.memory', memory);
-  runs.push(run); while (runs.length > KEEP_RUNS) runs.shift(); memIx = runs.length - 1;
+  runs.push(run); memIx = repIx = runs.length - 1;   // every run stays until the page is closed or refreshed
   scoreOpen = true; renderScore(); renderPlan(); renderBoard(); renderStatus();
   toast(`Run ${run.n} done: here is the report.`);
 }
@@ -302,13 +302,21 @@ function renderSide() {
   el.innerHTML = `<div style="display:flex;justify-content:space-between;align-items:baseline"><h2>What the drones did</h2><span class="small">rules, no operator</span></div>
     <div class="log">${items.length ? items.map((e) => { const t = evType(e); return `<button type="button" class="le" data-drone="${e.drone ?? ''}"><span class="t">${e.time}</span>${t ? evIcon(t, 18) : `<span class="evi" style="background:${e.code === 'DELIVERED' ? INK : LIGHT};width:18px;height:18px"></span>`}<span><b>${esc(e.drone ?? '')}</b> ${esc(e.text)}</span></button>`; }).join('') : '<p class="small">Nothing yet. The first drones are leaving the hub.</p>'}</div>`;
 }
+/** the run history: one numbered bullet per run of this visit; a bullet opens that run's report (Map) or its Memory (Memory) */
+let statusSig = '';
 function renderStatus() {
-  $('l10-status').hidden = !world; if (!world) return;
-  const S = world.state, c = world.scorecard();
-  $('l10-status').innerHTML = `<span>Run <b>${run?.n ?? '—'}</b><i>${esc(run?.label ?? '')}</i></span><span>Shift <b>${fmtT(S.t)}</b><i>/ ${fmtT(SHIFT_MIN * 60)}</i></span><span>Homes <b>${c.households}</b></span><span>Orders <b>${c.received}</b></span>
-    <span>In residents' hands <b>${c.handedN}</b></span><span>In flight <b>${S.drones.filter((d) => d.order).length}</b>/${S.drones.length}</span><span>Events <b>${c.eventsTotal}</b></span>${runs.length ? '<span><a href="#" data-score="1">Report</a></span>' : ''}`;
+  const el = $('l10-status'), liveN = run && !run.done ? run.n : null;
+  el.hidden = !runs.length && liveN == null; if (el.hidden) return;
+  const sel = mode === 'memory' ? memIx : scoreOpen ? repIx : -1, sig = `${runs.map((r) => r.n).join()}|${liveN}|${sel}|${mode}`;
+  if (sig === statusSig) return; statusSig = sig;
+  el.innerHTML = `<span class="rl">Runs</span>${runs.map((r, i) => `<button type="button" class="rb" data-rb="${i}" aria-pressed="${i === sel}" title="Run ${r.n} · ${esc(r.label)} · ${r.plan.drones} drones · ${r.card.eventsTotal} events">${r.n}</button>`).join('')}${liveN != null ? `<span class="rb live" title="Run ${liveN} is running">${liveN}</span>` : ''}`;
 }
-$('l10-status').addEventListener('click', (e) => { if (e.target.closest('[data-score]')) { e.preventDefault(); scoreOpen = true; renderScore(); } });
+function selectRun(i) {
+  if (!runs[i]) return; repIx = memIx = i;
+  if (mode === 'memory') { renderMemory(); clearReplayView(); autoReplay(); } else { scoreOpen = true; renderScore(); }
+  statusSig = ''; renderStatus();
+}
+$('l10-status').addEventListener('click', (e) => { const b = e.target.closest('[data-rb]'); if (b) selectRun(+b.dataset.rb); });
 const fx = $('l10-mapfx'), fxg = fx.getContext('2d');
 function drawMap() {
   const canvas = city.renderer.domElement, r = canvas.getBoundingClientRect(), W = window.innerWidth, H = window.innerHeight;
@@ -332,10 +340,11 @@ function renderMemory() {
   const el = $('l10-memory');
   if (!runs.length) { el.innerHTML = '<div class="p-head"><div><h2>Memory</h2><p>Run a city first. Every run is recorded here: the plan, where the drones flew and every event, with a replay.</p></div></div>'; return; }
   if (!runs[memIx]) memIx = runs.length - 1;
+  statusSig = ''; renderStatus();
   const r = runs[memIx], S = r.world.state, b = r.built;
   const counts = Object.fromEntries(EVENT_TYPES.map((t) => [t, S.events.filter((e) => e.type === t).length]));
-  el.innerHTML = `<div class="p-head"><div><h2>Memory · run ${r.n} · ${esc(r.label)}</h2><p>${b.infra.stats.households} homes · ${S.orders.length} orders · ${S.drones.length} drones · ${fmtT(S.t)} recorded. Click an event, a drop point or a drone to replay it on the right.</p></div>
-      <span class="seg" role="group" aria-label="Run">${runs.map((q, i) => `<button type="button" data-mrun="${i}" aria-pressed="${i === memIx}">Run ${q.n} · ${esc(q.label)}</button>`).join('')}</span></div>
+  el.innerHTML = `<div class="p-head"><div><h2>Memory</h2></div>
+      <span class="seg" role="group" aria-label="Run">${runs.map((q, i) => `<button type="button" data-mrun="${i}" aria-pressed="${i === memIx}">Run ${q.n} · ${esc(q.label)}</button>`).join('')}</span><button type="button" class="pill" data-mrep="1">Report</button></div>
     <svg class="plan-svg" id="l10-memsvg" viewBox="-62 -62 124 124" role="img" aria-label="Run ${r.n} on the plan: drop points, routes and events">${lotsSVG(b.lots)}${tracksSVG(S)}${infraSVG(b.infra, { click: true })}${clustersSVG(S, { click: true })}
       ${S.drones.map((d) => `<g class="clk" data-drone="${d.id}"><circle cx="${d.x.toFixed(1)}" cy="${d.z.toFixed(1)}" r="1.5" fill="#fff" stroke="${INK}" stroke-width=".5"/><text x="${d.x.toFixed(1)}" y="${(d.z - 2).toFixed(1)}" text-anchor="middle" font-size="2" fill="${INK}">${d.id.slice(2)}</text></g>`).join('')}</svg>
     <div class="m-events">${EVENT_TYPES.filter((t) => counts[t]).map((t) => `<button type="button" data-ftype="${t}" aria-pressed="${memFocus.has(t)}">${evIcon(t, 22)}${esc(TITLE[t])} ×${counts[t]}</button>`).join('') || '<span class="small" style="border:0">No events in this run.</span>'}</div>`;
@@ -343,7 +352,8 @@ function renderMemory() {
   svg.querySelectorAll('[data-ev]').forEach((g) => g.classList.toggle('hot', memFocus.has(g.dataset.type)));
 }
 $('l10-memory').addEventListener('click', (e) => {
-  const mr = e.target.closest('[data-mrun]'); if (mr) { memIx = +mr.dataset.mrun; replay = null; memFocus.clear(); renderMemory(); clearReplayView(); autoReplay(); return; }
+  const mr = e.target.closest('[data-mrun]'); if (mr) { memIx = repIx = +mr.dataset.mrun; replay = null; memFocus.clear(); renderMemory(); clearReplayView(); autoReplay(); statusSig = ''; renderStatus(); return; }
+  if (e.target.closest('[data-mrep]')) { repIx = memIx; scoreOpen = true; renderScore(); statusSig = ''; renderStatus(); return; }
   const ft = e.target.closest('[data-ftype]'); if (ft) { const t = ft.dataset.ftype; memFocus.has(t) ? memFocus.delete(t) : memFocus.add(t); renderMemory(); return; }
   const r = runs[memIx]; if (!r) return; const S = r.world.state;
   const ev = e.target.closest('[data-ev]'); if (ev) { const x = S.events.find((q) => q.id === ev.dataset.ev); if (x) startReplay(memIx, x.drone, x.opened - 6, `${TITLE[x.type]} · ${x.drone}`); return; }
@@ -430,18 +440,42 @@ function ganttSVG(S) {
   return `<svg viewBox="0 0 ${W} ${H}" style="width:100%;display:block" role="img" aria-label="What each drone did">${bars}</svg>`;
 }
 const arrow = (cur, prev, better) => { if (prev == null || cur == null || cur === prev) return ''; const up = cur > prev, good = better > 0 ? up : !up; return ` <em style="font-style:normal;font-size:11px;font-weight:600;color:${good ? '#2E9A57' : '#D93A26'}">${up ? '▲' : '▼'}${Math.abs(+(cur - prev).toFixed(1))}</em>`; };
+const tabsHTML = () => `<div class="sc-tabs" role="tablist"><button type="button" role="tab" data-sc="tab-report" aria-pressed="${repTab === 'report'}">Report</button><button type="button" role="tab" data-sc="tab-history" aria-pressed="${repTab === 'history'}">History</button><button type="button" class="pill" data-sc="close">Close</button></div>`;
+/** one small line chart per measure across every run: see what a change of plan, drones or memory did to the numbers */
+const HIST = [
+  ['In residents\' hands', '%', (c) => c.handedPct, 1], ['Order → hands', ' min', (c) => c.toHandMin, -1], ['Residents walk', ' m', (c) => c.walkAvgM, -1],
+  ['Fleet busy', '%', (c) => c.busyPct, -1], ['Events', '', (c) => c.eventsTotal, -1], ['Two-drone conflicts', '', (c) => c.conflicts, -1],
+  ['Homes', '', (c) => c.households, 0], ['Orders', '', (c) => c.received, 0], ['Moved to another spot', '', (c) => c.fallbacks, -1], ['Sent home', '', (c) => c.returned, -1]];
+function histChart([title, unit, fn, better]) {
+  const W = 250, H = 96, L = 14, R = 14, T = 20, B = 16, vals = runs.map((r) => fn(r.card)), nums = vals.filter((v) => v != null), mn = Math.min(...nums), mx = Math.max(...nums), pad = (mx - mn) * 0.2 || Math.max(1, Math.abs(mx) * 0.1), lo = mn - pad, hi = mx + pad, span = hi - lo;   // each chart is scaled to its own range, so a small change is visible
+  const X = (i) => (runs.length === 1 ? (W) / 2 : L + i / (runs.length - 1) * (W - L - R)), Y = (v) => T + (1 - (v - lo) / span) * (H - T - B);
+  let d = '', pen = false; vals.forEach((v, i) => { if (v == null) { pen = false; return; } d += `${pen ? 'L' : 'M'}${X(i).toFixed(1)} ${Y(v).toFixed(1)}`; pen = true; });
+  const last = vals.at(-1), prev = vals.length > 1 ? vals.at(-2) : null, delta = last != null && prev != null && last !== prev ? last - prev : 0, good = better === 0 || delta === 0 ? null : (better > 0) === (delta > 0);
+  return `<div class="hc"><div class="hh"><span>${title}</span><b>${fmtN(last, unit)}${delta ? ` <em style="color:${good == null ? MUTED : good ? '#2E9A57' : '#D93A26'}">${delta > 0 ? '▲' : '▼'}${Math.abs(+delta.toFixed(1))}</em>` : ''}</b></div>
+    <svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(title)} for each run"><line x1="${L}" x2="${W - R}" y1="${H - B}" y2="${H - B}" stroke="${LIGHT}"/><path d="${d}" fill="none" stroke="${INK}" stroke-width="1.6"/>
+    ${vals.map((v, i) => v == null ? '' : `<g class="hp" data-hrun="${i}"><circle cx="${X(i).toFixed(1)}" cy="${Y(v).toFixed(1)}" r="${i === repIx ? 5 : 3.6}" fill="${i === repIx ? INK : '#fff'}" stroke="${INK}" stroke-width="1.5"/><text x="${X(i).toFixed(1)}" y="${(Y(v) - 7).toFixed(1)}" text-anchor="middle" font-size="9" fill="${INK}">${v}</text><title>Run ${runs[i].n}: ${v}${unit}</title></g>`).join('')}
+    ${runs.map((r, i) => `<text x="${X(i).toFixed(1)}" y="${H - 3}" text-anchor="middle" font-size="9" fill="${MUTED}">${r.n}</text>`).join('')}</svg></div>`;
+}
+function historyHTML() {
+  const sets = runs.map((r) => `<span class="hs${runs[repIx] === r ? ' on' : ''}" data-hrun="${runs.indexOf(r)}"><b>${r.n}</b>${esc(r.label)} · ${r.plan.drones} drones · ${r.plan.memory}</span>`).join('');
+  return `${tabsHTML()}<div class="sc-head"><div><h2>History · ${runs.length} run${runs.length > 1 ? 's' : ''} of this visit</h2><span class="small">one chart per measure · the dot you press opens that run · the ▲▼ is the last run against the one before</span></div></div>
+    <div class="hgrid">${HIST.map(histChart).join('')}</div><div class="hsets">${sets}</div>
+    <div class="sc-foot"><button type="button" class="black" data-sc="close">Change the plan and run again</button></div>`;
+}
 function renderScore() {
   const el = $('l10-score'); el.hidden = !scoreOpen || !runs.length; if (el.hidden) return;
-  const rs = runs, cards = rs.map((r) => r.card);
+  if (!runs[repIx]) repIx = runs.length - 1;
+  const first = Math.max(0, repIx - 2), rs = runs.slice(first, repIx + 1), cards = rs.map((r) => r.card);   // the selected run and the two before it, side by side
+  if (repTab === 'history') { el.innerHTML = historyHTML(); return; }
   const cell = (fn) => rs.map((r, i) => `<div>${fn(cards[i], r, i)}</div>`).join('');
   const big = (v, u, sub, pv, better) => `<span class="big">${fmtN(v, u)}${arrow(v, pv, better)}</span>${sub ? `<span class="sub">${sub}</span>` : ''}`;
-  const P = (i) => (i > 0 ? cards[i - 1] : null);
+  const P = (i) => (i > 0 ? cards[i - 1] : first > 0 ? runs[first - 1].card : null);
   const bars = (rows) => `<div class="bars3">${rows.map(([l, v, max, col, txt]) => `<div class="r"><span>${l}</span><span class="tr"><i style="width:${max ? Math.min(100, v / max * 100) : 0}%;background:${col}"></i></span><b>${txt}</b></div>`).join('')}</div>`;
   const maxWalk = Math.max(1, ...cards.map((c) => c?.walkMaxM ?? 0)), maxYard = Math.max(1, ...cards.map((c) => c.points.private)), maxBox = Math.max(1, ...cards.map((c) => Math.max(c.points.rooftop, c.points.locker)));
-  el.innerHTML = `<div class="sc-head"><div><h2>Report · the last ${rs.length === 1 ? 'run' : `${rs.length} runs`} side by side</h2><span class="small">each run is one ${SHIFT_MIN}-minute shift${rs.length > 1 ? ' · ▲▼ against the run to its left' : ' · change the plan and run again to compare'}${rs.some((r, i) => i > 0 && r.sameAs === rs[i - 1].n && r.plan.memory !== 'fresh') ? ' · between two runs of the same plan, ▲▼ is what the drones learned' : ''}</span></div><button type="button" class="pill" data-sc="close">Close</button></div>
+  el.innerHTML = `${tabsHTML()}<div class="sc-head"><div><h2>Report · ${rs.length === 1 ? `run ${rs[0].n}` : `runs ${rs[0].n}–${rs.at(-1).n} side by side`}</h2><span class="small">each run is one ${SHIFT_MIN}-minute shift${rs.length > 1 ? ' · ▲▼ against the run to its left' : ' · change the plan and run again to compare'}${rs.some((r, i) => i > 0 && r.sameAs === rs[i - 1].n && r.plan.memory !== 'fresh') ? ' · between two runs of the same plan, ▲▼ is what the drones learned' : ''}</span></div><button type="button" class="pill" data-sc="close">Close</button></div>
     <div class="rp3" style="grid-template-columns:130px repeat(${rs.length}, minmax(0, 1fr))">
       <div class="cnr"></div>${rs.map((r) => `<div class="ch">Run ${r.n} · ${esc(r.label)}<span class="sub" style="display:block;font-weight:400">${r.plan.centres.length} centre${r.plan.centres.length > 1 ? 's' : ''} · ${r.plan.drones} drones · ${r.plan.memory}</span>${r.sameAs ? `<span class="same">same plan as run ${r.sameAs} · ${r.plan.memory === 'fresh' ? 'fresh memory: a repeat' : `memory from run ${r.sameAs}`}</span>` : ''}</div>`).join('')}
-      <div class="rh">The city</div>${cell((c, r) => `<svg class="thumb" viewBox="-62 -62 124 124">${lotsSVG(r.built.lots)}${infraSVG(r.built.infra)}${clustersSVG(r.world.state, { r: 2.6 })}</svg>`)}
+      <div class="rh">The city</div>${cell((c, r) => `<div class="cityrow"><svg class="thumb" viewBox="-62 -62 124 124">${lotsSVG(r.built.lots)}${infraSVG(r.built.infra)}${clustersSVG(r.world.state, { r: 2.6 })}</svg><div class="evn"><span class="big">${c.eventsTotal}</span><span class="sub">events</span><span class="sub">${c.conflicts} conflicts</span></div></div>`)}
       <div class="rh">Homes · orders</div>${cell((c, r, i) => big(c.households, '', `${c.received} orders in ${SHIFT_MIN} min`, P(i)?.households, 1))}
       <div class="rh">In residents' hands</div>${cell((c, r, i) => big(c.handedPct, '%', `${c.handedN} of ${c.received} · ${c.backlog} still waiting for a drone`, P(i)?.handedPct, 1))}
       <div class="rh">Order → hands</div>${cell((c, r, i) => big(c.toHandMin, ' min', `flight ${fmtN(c.flightMin, ' min')}`, P(i)?.toHandMin, -1))}
@@ -453,11 +487,14 @@ function renderScore() {
       <div class="rh">Events</div>${cell((c) => `<div class="icons">${EVENT_TYPES.filter((t) => c.byType[t]).map((t) => `<span>${evIcon(t, 16)}×${c.byType[t]}</span>`).join('') || '<span class="sub">none</span>'}</div><span class="sub">${c.fallbacks} moved to another spot · ${c.returned} sent home</span>`)}
     </div>
     <div class="rp-legend">${STATE.map(([k, l, c]) => `<span><i style="background:${c}"></i>${l}</span>`).join('')}</div>
-    <div class="sc-foot"><button type="button" class="black" data-sc="close">Change the plan and run again</button><button type="button" class="pill" data-sc="memory">Open Memory</button></div>`;
+    <div class="sc-foot"><button type="button" class="black" data-sc="close">Change the plan and run again</button>${mode === 'memory' ? '' : '<button type="button" class="pill" data-sc="memory">Open Memory</button>'}</div>`;
+  statusSig = ''; renderStatus();
 }
 $('l10-score').addEventListener('click', (e) => {
+  const hp = e.target.closest('[data-hrun]'); if (hp) { selectRun(+hp.dataset.hrun); return; }
   const a = e.target.closest('[data-sc]')?.dataset.sc; if (!a) return;
-  scoreOpen = false; renderScore();
+  if (a === 'tab-report' || a === 'tab-history') { repTab = a === 'tab-history' ? 'history' : 'report'; renderScore(); return; }
+  scoreOpen = false; renderScore(); statusSig = ''; renderStatus();
   if (a === 'memory') setMode('memory');
 });
 
