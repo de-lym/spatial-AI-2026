@@ -314,7 +314,7 @@ function renderStatus() {
 }
 function selectRun(i) {
   if (!runs[i]) return; repIx = memIx = i;
-  if (mode === 'memory') { renderMemory(); clearReplayView(); autoReplay(); } else { scoreOpen = true; renderScore(); }
+  if (mode === 'memory') { renderMemory(); clearReplayView(); autoReplay(); if (scoreOpen) renderScore(); } else { scoreOpen = true; renderScore(); }
   statusSig = ''; renderStatus();
 }
 $('l10-status').addEventListener('click', (e) => { const b = e.target.closest('[data-rb]'); if (b) selectRun(+b.dataset.rb); });
@@ -359,7 +359,7 @@ $('l10-memory').addEventListener('click', (e) => {
     const r = runs[+ru.dataset.reuse]; if (!r) return;
     plan = { ...plan, ...clonePlan(r.plan) }; selC = 0; setMode('map'); planChanged(); toast(`Plan of run ${r.n} loaded: change it and press play.`); return;
   }
-  const mr = e.target.closest('[data-mrun]'); if (mr) { memIx = repIx = +mr.dataset.mrun; replay = null; memFocus.clear(); renderMemory(); clearReplayView(); autoReplay(); statusSig = ''; renderStatus(); return; }
+  const mr = e.target.closest('[data-mrun]'); if (mr) { memIx = repIx = +mr.dataset.mrun; if (scoreOpen) renderScore(); replay = null; memFocus.clear(); renderMemory(); clearReplayView(); autoReplay(); statusSig = ''; renderStatus(); return; }
   if (e.target.closest('[data-mrep]')) { repIx = memIx; scoreOpen = true; renderScore(); statusSig = ''; renderStatus(); return; }
   const ft = e.target.closest('[data-ftype]'); if (ft) { const t = ft.dataset.ftype; memFocus.has(t) ? memFocus.delete(t) : memFocus.add(t); renderMemory(); return; }
   const r = runs[memIx]; if (!r) return; const S = r.world.state;
@@ -472,15 +472,20 @@ function histChart([title, unit, fn]) {
     ${vals.map((v, i) => `<g class="hp" data-hrun="${i}"><rect x="${(X(i) - 14).toFixed(1)}" y="0" width="28" height="${H}" fill="transparent"/><circle cx="${X(i).toFixed(1)}" cy="${Y(v).toFixed(1)}" r="${i === sel ? 5 : 2.6}" fill="${i === sel ? cur : i < sel ? col(i) : GREY}" stroke="${i === sel ? '#fff' : 'none'}" stroke-width="1.6"/><text x="${X(i).toFixed(1)}" y="${(Y(v) - 8).toFixed(1)}" text-anchor="middle" font-size="${i === sel ? 10 : 9}" font-weight="${i === sel ? 700 : 400}" fill="${i === sel ? INK : MUTED}">${v}</text><title>Run ${runs[i].n} · ${esc(runs[i].label)}: ${v}${unit}</title></g>`).join('')}
     ${runs.map((r, i) => `<text x="${X(i).toFixed(1)}" y="${H - 14}" text-anchor="middle" font-size="9" font-weight="${i === sel ? 700 : 400}" fill="${i === sel ? INK : MUTED}">${r.n}</text><text x="${X(i).toFixed(1)}" y="${H - 4}" text-anchor="middle" font-size="8" fill="${MUTED}">${esc(r.label)}</text>`).join('')}</svg></div>`;
 }
-/** a plain-language summary of every run so far: no extrapolation, only what the runs showed */
+/** the selected run read as a short report: a verdict from backlog, load and airspace, plus how it compares with the best run so far */
 function summaryHTML() {
   const q = (r) => r.card.handedPct * 1000 - (r.card.toHandMin ?? 0) * 10 - r.card.conflicts - r.plan.drones * 0.01;
-  const best = runs.reduce((b, r) => (q(r) > q(b) ? r : b), runs[0]), c = best.card;
-  const lean = runs.filter((r) => r.card.handedPct >= c.handedPct - 5).reduce((b, r) => (r.plan.drones < b.plan.drones ? r : b), best);
-  const dr = runs.map((r) => r.plan.drones), spread = Math.min(...dr) === Math.max(...dr) ? `every run used ${dr[0]} drones` : `${Math.min(...dr)}–${Math.max(...dr)} drones tried`;
-  return `<div class="hc rec"><div class="rec-t">Summary</div><div class="rec-d">${runs.length} run${runs.length > 1 ? 's' : ''} · ${spread}</div>
-    <div class="rec-big">${c.handedPct}%<small> completed · ${c.toHandMin ?? 0} min average</small></div>
-    <div class="rec-cols"><div><b>Run ${best.n}</b><span>Best service · ${best.plan.drones} drones · ${c.conflicts} conflicts · ${c.busyPct}% busy</span></div><div><b>Run ${lean.n}</b><span>Fewest drones within 5 points of the best · ${lean.plan.drones} drones · ${lean.card.handedPct}%</span></div></div></div>`;
+  const best = runs.reduce((b, r) => (q(r) > q(b) ? r : b), runs[0]), r = runs[Math.min(Math.max(repIx, 0), runs.length - 1)], c = r.card;
+  const [word, tone, why] = c.backlog > 0 ? ['Under-served', '#D93A26', `${c.backlog} of ${c.received} orders never got a drone; the ${r.plan.drones}-drone fleet was busy ${c.busyPct}% of the time.`]
+    : c.handedPct < 80 ? ['Partly served', '#D98A00', `Only ${c.handedN} of ${c.received} orders reached residents; the rest were sent home or lost to events, not to a lack of drones (busy ${c.busyPct}%).`]
+    : c.busyPct >= 85 ? ['At capacity', '#D98A00', `Orders were served, but drones were busy ${c.busyPct}% of the time, so there is no spare room.`]
+    : c.busyPct < 40 ? ['Over-supplied', '#5B6BD6', `Every order was served while drones were busy only ${c.busyPct}% of the time; a smaller fleet would do.`]
+    : ['Balanced', '#1FA463', `Nearly all orders were served with drones busy ${c.busyPct}% of the time.`];
+  const crowd = c.conflicts >= 6 ? ` Airspace was crowded (${c.conflicts} two-drone conflicts).` : '';
+  return `<div class="hc rec"><div class="rec-h"><span class="rec-t">Summary · Run ${r.n} ${esc(r.label)}</span><span class="rec-w" style="color:${tone}">${word}</span></div>
+    <div class="rec-st"><div><b>${c.handedPct}%</b><span>delivered</span></div><div><b>${c.toHandMin ?? 0} min</b><span>avg delivery</span></div><div><b>${r.plan.drones}</b><span>drones · ${c.received} orders</span></div></div>
+    <div class="rec-d">${why}${crowd}</div>
+    <div class="rec-f">Best of ${runs.length} run${runs.length > 1 ? 's' : ''}: ${best.n === r.n ? 'this run' : `run ${best.n}`} · ${best.card.handedPct}% delivered · ${best.card.toHandMin ?? 0} min · ${best.plan.drones} drones</div></div>`;
 }
 function historyHTML() {
   return `${tabsHTML()}<div class="sc-head"><div><h2>History</h2></div></div>
@@ -514,6 +519,7 @@ function renderScore() {
     <div class="rp-legend">${STATE.map(([k, l, c]) => `<span><i style="background:${c}"></i>${l}</span>`).join('')}</div>
     <div class="sc-foot"><button type="button" class="black" data-sc="close">Change the plan and run again</button>${mode === 'memory' ? '' : '<button type="button" class="pill" data-sc="memory">Open Memory</button>'}</div>`;
   const g = el.querySelector('.rp3'); if (g) { const k = rs.length + 1, ch = [...g.children], rows = Math.ceil(ch.length / k); ch.forEach((d, j) => { if (j % k === repIx + 1) d.classList.add('sel', ...(j < k ? ['selT'] : []), ...(j >= (rows - 1) * k ? ['selB'] : [])); }); }
+  el.querySelector('.ch.sel')?.scrollIntoView({ inline: 'nearest', block: 'nearest' });
   statusSig = ''; renderStatus();
 }
 $('l10-score').addEventListener('click', (e) => {
