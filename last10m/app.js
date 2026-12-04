@@ -20,7 +20,8 @@ const INK = '#141414', MUTED = '#6E6C69', LIGHT = '#D9D5CD';
 const KIND_FILL = { house: '#E9E7E1', mid: '#A9A7A1', tower: '#4A4946', park: '#D8D6CF', pond: '#D8D6CF', hub: '#141414', civic: '#DEDCD6', care: '#DEDCD6' };
 const SPEEDS = [1, 4, 8, 16];
 const SHIFT_MIN = 10;
-const KEEP_RUNS = 3;
+const KEEP_RUNS = 3;      // runs side by side in the report
+const MEMORY_RUNS = 24;   // runs kept in Memory (every run of the session, up to this many)
 
 const city = window.__sim;
 if (!city) throw new Error('Last 10m: the city (main.js) did not start.');
@@ -287,7 +288,7 @@ function finishInstantly() {
 }
 function completeRun() {
   run.card = run.world.scorecard(); run.done = true; running = false; store.set('l10.v3.memory', memory);
-  runs.push(run); while (runs.length > KEEP_RUNS) runs.shift(); memIx = runs.length - 1;
+  runs.push(run); while (runs.length > MEMORY_RUNS) runs.shift(); memIx = runs.length - 1;
   scoreOpen = true; renderScore(); renderPlan(); renderBoard(); renderStatus();
   toast(`Run ${run.n} done: here is the report.`);
 }
@@ -335,7 +336,8 @@ function renderMemory() {
   const r = runs[memIx], S = r.world.state, b = r.built;
   const counts = Object.fromEntries(EVENT_TYPES.map((t) => [t, S.events.filter((e) => e.type === t).length]));
   el.innerHTML = `<div class="p-head"><div><h2>Memory · run ${r.n} · ${esc(r.label)}</h2><p>${b.infra.stats.households} homes · ${S.orders.length} orders · ${S.drones.length} drones · ${fmtT(S.t)} recorded. Click an event, a drop point or a drone to replay it on the right.</p></div>
-      <span class="seg" role="group" aria-label="Run">${runs.map((q, i) => `<button type="button" data-mrun="${i}" aria-pressed="${i === memIx}">Run ${q.n} · ${esc(q.label)}</button>`).join('')}</span></div>
+      <button type="button" class="black" data-reuse="${memIx}" title="Load this run's plan and fleet into the plan card, to change it and run again">Start from this run</button></div>
+    <div class="m-runs" role="group" aria-label="Every run of this session">${runs.map((q, i) => `<button type="button" data-mrun="${i}" aria-pressed="${i === memIx}"><b>Run ${q.n}</b> · ${esc(q.label)} · ${q.plan.drones} drones<span>${q.card.handedPct}% in hands</span></button>`).join('')}</div>
     <svg class="plan-svg" id="l10-memsvg" viewBox="-62 -62 124 124" role="img" aria-label="Run ${r.n} on the plan: drop points, routes and events">${lotsSVG(b.lots)}${tracksSVG(S)}${infraSVG(b.infra, { click: true })}${clustersSVG(S, { click: true })}
       ${S.drones.map((d) => `<g class="clk" data-drone="${d.id}"><circle cx="${d.x.toFixed(1)}" cy="${d.z.toFixed(1)}" r="1.5" fill="#fff" stroke="${INK}" stroke-width=".5"/><text x="${d.x.toFixed(1)}" y="${(d.z - 2).toFixed(1)}" text-anchor="middle" font-size="2" fill="${INK}">${d.id.slice(2)}</text></g>`).join('')}</svg>
     <div class="m-events">${EVENT_TYPES.filter((t) => counts[t]).map((t) => `<button type="button" data-ftype="${t}" aria-pressed="${memFocus.has(t)}">${evIcon(t, 22)}${esc(TITLE[t])} ×${counts[t]}</button>`).join('') || '<span class="small" style="border:0">No events in this run.</span>'}</div>`;
@@ -343,6 +345,12 @@ function renderMemory() {
   svg.querySelectorAll('[data-ev]').forEach((g) => g.classList.toggle('hot', memFocus.has(g.dataset.type)));
 }
 $('l10-memory').addEventListener('click', (e) => {
+  const ru = e.target.closest('[data-reuse]');
+  if (ru) {
+    if (run && !run.done) { toast('Stop the current run first.'); return; }
+    const r = runs[+ru.dataset.reuse]; if (!r) return;
+    plan = { ...plan, ...clonePlan(r.plan) }; selC = 0; setMode('map'); planChanged(); toast(`Plan of run ${r.n} loaded: change it and press play.`); return;
+  }
   const mr = e.target.closest('[data-mrun]'); if (mr) { memIx = +mr.dataset.mrun; replay = null; memFocus.clear(); renderMemory(); clearReplayView(); autoReplay(); return; }
   const ft = e.target.closest('[data-ftype]'); if (ft) { const t = ft.dataset.ftype; memFocus.has(t) ? memFocus.delete(t) : memFocus.add(t); renderMemory(); return; }
   const r = runs[memIx]; if (!r) return; const S = r.world.state;
@@ -432,7 +440,7 @@ function ganttSVG(S) {
 const arrow = (cur, prev, better) => { if (prev == null || cur == null || cur === prev) return ''; const up = cur > prev, good = better > 0 ? up : !up; return ` <em style="font-style:normal;font-size:11px;font-weight:600;color:${good ? '#2E9A57' : '#D93A26'}">${up ? '▲' : '▼'}${Math.abs(+(cur - prev).toFixed(1))}</em>`; };
 function renderScore() {
   const el = $('l10-score'); el.hidden = !scoreOpen || !runs.length; if (el.hidden) return;
-  const rs = runs, cards = rs.map((r) => r.card);
+  const rs = runs.slice(-KEEP_RUNS), cards = rs.map((r) => r.card);
   const cell = (fn) => rs.map((r, i) => `<div>${fn(cards[i], r, i)}</div>`).join('');
   const big = (v, u, sub, pv, better) => `<span class="big">${fmtN(v, u)}${arrow(v, pv, better)}</span>${sub ? `<span class="sub">${sub}</span>` : ''}`;
   const P = (i) => (i > 0 ? cards[i - 1] : null);
