@@ -7,7 +7,7 @@ const SPARK = '<svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true
 
 // sel: what to spotlight · chips: a small preview of the control (chip `hit` carries the cursor) · note: margin scribble
 export const STEPS = [
-  { welcome: true, title: 'Introducing the Last 10m tour', text: 'Your package is ten metres away. In two minutes: plan a city, staff a fleet, press play, and read what the drones did.' },
+  { welcome: true, title: 'Introducing the Crowded Sky tour', text: 'Your package is ten metres away. In two minutes: plan a city, staff a fleet, press play, and read what the drones did.' },
   { sel: '#l10-plan', tag: '1 · City plan', title: 'You are the city planner', text: 'A few red density centres decide the whole city: the nearer and denser a centre, the taller the buildings around it. What this small plan shows is exactly the city that runs.', chips: ['Houses', '4–8 floors', 'Towers'], hit: 2, note: 'start here' },
   { sel: '#l10-plan .presets', tag: 'Presets', title: 'Three cities to start from', text: 'Low is houses only (about 60 homes), Mixed is mostly 4–8 floors (about 750), High is towers up to 28 floors (about 4,800). Any edit afterwards makes it Custom.', chips: ['Low', 'Mixed', 'High'], hit: 1, note: 'pick one' },
   { sel: '#l10-plansvg', tag: 'Density centres', title: 'Drag a red dot, drag its ring', text: 'Move a centre by dragging its red dot; drag the dashed ring to change how far it reaches. The city on the map follows when you let go.', chips: ['Drag dot · move', 'Drag ring · reach'], hit: 0, note: 'try it' },
