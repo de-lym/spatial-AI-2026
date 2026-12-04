@@ -188,16 +188,16 @@ export function createStage({ scene, couriers, obstacles = () => [] }) {
   // stands between the camera and the drone, a pale-cyan "X-ray plate" copy of the drone (fill + edge lines) is drawn on top of it, and fades
   // out again once the drone is clear.
   // Only the part of the drone that is hidden behind a building is drawn. A depth-only pass of the scene WITHOUT the drone is compared per pixel with the
-  // ghost's own depth (so the drone never x-rays itself, and nothing is drawn where it is in plain view). Look: a faint dark silhouette with a soft blue glowing rim.
+  // ghost's own depth (so the drone never x-rays itself, and nothing is drawn where it is in plain view). Look: a light translucent silhouette with a soft white glowing rim.
   const XVERT = 'uniform float uInfl; void main(){ gl_Position = projectionMatrix * modelViewMatrix * vec4(position + normal * uInfl, 1.); }';
   const XFRAG = `precision highp float; uniform sampler2D tDepth; uniform vec2 uRes; uniform vec3 uColor; uniform float uAlpha;
     void main(){ float sd = texture2D(tDepth, gl_FragCoord.xy / uRes).x; if (gl_FragCoord.z <= sd + 0.0003) discard; gl_FragColor = vec4(uColor, uAlpha); }`;
   let ghostMat = null, xDepth = null;
   const xmat = (color, infl, add) => new THREE.ShaderMaterial({ vertexShader: XVERT, fragmentShader: XFRAG, transparent: true, depthTest: false, depthWrite: false, side: THREE.DoubleSide, blending: add ? THREE.AdditiveBlending : THREE.NormalBlending,
     uniforms: { tDepth: { value: null }, uRes: { value: new THREE.Vector2(1, 1) }, uColor: { value: new THREE.Color(color) }, uAlpha: { value: 0 }, uInfl: { value: infl } } });
-  const XA = { halo2: 0.34, halo1: 0.5, fill: 0.5, line: 0.95 };
+  const XA = { halo2: 0.14, halo1: 0.24, fill: 0.3, line: 0.7 };
   const ensureGhostMat = () => {
-    ghostMat ??= { halo2: xmat(0x2f8fff, 0.16, true), halo1: xmat(0x4fb0ff, 0.07, true), fill: xmat(0x07111c, 0, false), line: xmat(0xa8dcff, 0, false) };
+    ghostMat ??= { halo2: xmat(0xffffff, 0.10, true), halo1: xmat(0xffffff, 0.045, true), fill: xmat(0x2a2c30, 0, false), line: xmat(0xffffff, 0, false) };
     if (!xDepth) { xDepth = new THREE.WebGLRenderTarget(4, 4, { depthBuffer: true, depthTexture: new THREE.DepthTexture(4, 4) }); xDepth.depthTexture.type = THREE.UnsignedIntType; }
     if (xDepth.width !== bigView.w || xDepth.height !== bigView.h) xDepth.setSize(bigView.w, bigView.h);
     for (const m of Object.values(ghostMat)) { m.uniforms.tDepth.value = xDepth.depthTexture; m.uniforms.uRes.value.set(bigView.w, bigView.h); }

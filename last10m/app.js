@@ -3,7 +3,7 @@
 // points, and every event is handled by a rule — nobody sits at a console. Each run is one 10-minute shift; the report puts the last
 // three runs side by side. Views: Map (plan left, run + fleet right) · Memory (a run on the plan, with a zoomed replay).
 import { createWorld, TITLE, TIER, EVENT_TYPES } from './world.js?v=17';
-import { createStage } from './stage.js?v=31';
+import { createStage } from './stage.js?v=32';
 import { buildLots, generateInfra, approxObstacles, PRESETS, LEVELS, floorsOfPeak, FLEET_MAX, SCALE_M, LOT_HALF } from './plan.js?v=36';
 
 const $ = (id) => document.getElementById(id);
